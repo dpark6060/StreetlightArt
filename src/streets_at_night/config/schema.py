@@ -3,6 +3,9 @@
 import typing as t
 from dataclasses import dataclass, field
 
+from ..models.building import ZONE_CLASSES
+from .ui_meta import GEOMETRY, HIDDEN, WINDOWS, ui
+
 
 @dataclass
 class CameraConfig:
@@ -128,6 +131,7 @@ class StreetLightConfig:
     """
 
     highway: t.List[FixturePoolEntry]
+    highway_ramp: t.List[FixturePoolEntry]
     major_road: t.List[FixturePoolEntry]
     collector: t.List[FixturePoolEntry]
     residential: t.List[FixturePoolEntry]
@@ -173,6 +177,8 @@ class CarConfig:
     taillight_illumination_inner_fraction: float
     headlight_beam_length: float = 25.0
     headlight_beam_angle_deg: float = 40.0
+    density_ramp_min: float = 120.0
+    density_ramp_max: float = 300.0
 
 
 @dataclass
@@ -380,39 +386,160 @@ class DevmodeConfig:
 
 @dataclass
 class BuildingConfig:
-    """Configuration for building mass rendering and lit windows.
+    """Configuration for building mass: generation from OSM and wall/roof look.
 
-    Phase A (data + model) only consumes ``enabled``, ``floor_height_m``,
-    ``height_jitter``, and ``height_defaults`` — the remaining fields exist
-    now so the full ``[buildings]`` TOML section round-trips, and are
-    consumed by the Phase B (mass render) and Phase C (windows) render
-    passes.
+    ``floor_height_m`` turns an OSM ``building:levels`` tag into a height.
+    Window look lives in ``WindowConfig`` (``[windows]``), outside the scene
+    cache key.
     """
 
     enabled: bool
     floor_height_m: float
     height_jitter: float
     building_max_distance_m: float
-    window_max_distance_m: float
     wall_color: str
     roof_color: str
     face_shade_strength: float
-    window_lit_fraction: float
-    window_lit_fraction_residential: float
-    window_width_m: float
-    window_height_m: float
-    window_pitch_m: float
-    window_side_margin_m: float
-    window_sill_margin_m: float
-    window_roof_margin_m: float
-    window_color_temp_min_k: float
-    window_color_temp_max_k: float
-    window_saturation: float
-    window_brightness_min: float
-    window_brightness_max: float
-    window_glow_px: float
-    window_extinction_strength: float
     height_defaults: t.Dict[str, float]
+
+
+@dataclass(frozen=True)
+class FloatRange:
+    """A closed numeric range. TOML stores it as ``[lo, hi]``."""
+
+    lo: float
+    hi: float
+
+
+@dataclass(frozen=True)
+class KelvinRange(FloatRange):
+    """A color temperature range in Kelvin (editors show color swatches)."""
+
+
+@dataclass
+class WindowStyle:
+    """How the windows of one kind of building look.
+
+    Each building picks its own value from every range (so neighbors differ),
+    and its own slice of ``color_temp_k``. See ``rendering.window_table``.
+    """
+
+    base: str = field(metadata=ui(
+        "Applies to", "Which buildings this style can apply to.",
+        work=WINDOWS, options=ZONE_CLASSES,
+    ))
+    min_height_m: float = field(metadata=ui(
+        "From height", "Buildings this tall or taller use this style, unless a style "
+        "with the same base and a higher threshold also fits.", 0, 300,
+        work=WINDOWS, unit="m", fmt="%.0f",
+    ))
+    floor_height_m: FloatRange = field(metadata=ui(
+        "Floor height", "Distance between window rows; each building picks one.", 2, 6,
+        work=WINDOWS, unit="m",
+    ))
+    width_m: FloatRange = field(metadata=ui(
+        "Window width", "Width of each window; each building picks one. Capped at the "
+        "pitch, so width near pitch gives continuous ribbons.", 0.2, 10,
+        work=WINDOWS, unit="m",
+    ))
+    height_m: FloatRange = field(metadata=ui(
+        "Window height", "Height of each window; each building picks one. Capped at the "
+        "floor height.", 0.2, 5, work=WINDOWS, unit="m",
+    ))
+    pitch_m: FloatRange = field(metadata=ui(
+        "Window pitch", "Distance between window centers along a wall; each building "
+        "picks one. Wide windows need a pitch at least as wide.", 0.5, 12,
+        work=WINDOWS, unit="m",
+    ))
+    side_margin_m: FloatRange = field(metadata=ui(
+        "Side margin", "Blank wall kept at each wall end.", 0, 6, work=WINDOWS, unit="m",
+    ))
+    sill_margin_m: FloatRange = field(metadata=ui(
+        "Ground margin", "Blank wall kept at ground level (lobbies, storefronts).", 0, 12,
+        work=WINDOWS, unit="m",
+    ))
+    roof_margin_m: FloatRange = field(metadata=ui(
+        "Roof margin", "Blank wall kept under the roof (parapets, mechanical floors).",
+        0, 12, work=WINDOWS, unit="m",
+    ))
+    lit_fraction: float = field(metadata=ui(
+        "Lit share", "Fraction of windows lit.", 0, 1, work=WINDOWS,
+    ))
+    floor_lit_correlation: float = field(metadata=ui(
+        "Floors on/off together", "0: every window lit or dark on its own. 1: a run of "
+        "floors is all lit or all dark. The lit share stays the same.", 0, 1,
+        work=WINDOWS,
+    ))
+    color_temp_k: KelvinRange = field(metadata=ui(
+        "Color temperature", "Every window color this style can have.", 1500, 7000,
+        work=WINDOWS, unit="K", fmt="%.0f",
+    ))
+    building_color_spread_k: float = field(metadata=ui(
+        "Per-building spread", "Width of one building's slice of the color range. Small: "
+        "each building has its own tint. Large: every building uses the whole range.",
+        0, 5000, work=WINDOWS, unit="K", fmt="%.0f",
+    ))
+    floor_grouping: bool = field(metadata=ui(
+        "Group floors", "Floors come in runs that share one color (offices). Off: every "
+        "window picks its own color from the building's slice.", work=WINDOWS,
+    ))
+    floor_run_floors: FloatRange = field(metadata=ui(
+        "Floors per run", "How many floors share one color; drawn per run.", 1, 20,
+        work=WINDOWS, fmt="%.0f",
+    ))
+    window_color_jitter_k: float = field(metadata=ui(
+        "Window color variation", "How far each window strays from its run's color.",
+        0, 1000, work=WINDOWS, unit="K", fmt="%.0f",
+    ))
+    saturation: float = field(metadata=ui(
+        "Saturation", "Color saturation of window light.", 0, 2, work=WINDOWS,
+    ))
+    brightness: FloatRange = field(metadata=ui(
+        "Brightness", "Brightness range of lit windows; each window picks one.", 0, 5,
+        work=WINDOWS,
+    ))
+
+
+@dataclass
+class WindowConfig:
+    """Lit-window look: settings for every building plus one style per kind."""
+
+    glow_m: float = field(metadata=ui(
+        "Glow", "Soft blur around windows, in meters on the wall (shrinks with "
+        "distance; dropped under 2 px).", 0, 3, unit="m",
+    ))
+    glow_fade_px: FloatRange = field(metadata=ui(
+        "Glow fade", "Glow fades out as windows get bigger on screen: full glow while a "
+        "window is shorter than the low end, none once it is taller than the high end. "
+        "Keeps close-up windows sharp.", 0, 40, unit="px", fmt="%.1f",
+    ))
+    extinction_strength: float = field(metadata=ui(
+        "Fade with distance", "How much distant windows dim through the air (0 = no "
+        "fade, 1 = like lamps).", 0, 2,
+    ))
+    max_distance_m: float = field(metadata=ui(
+        "Max distance", "Windows farther than this are not drawn.", 500, 60000,
+        unit="m", fmt="%.0f",
+    ))
+    styles: t.Dict[str, WindowStyle] = field(metadata=ui(
+        "Styles", "Window styles, each edited in its own panel.", control=HIDDEN,
+    ))
+
+
+@dataclass
+class TerrainConfig:
+    """Ground elevation for the GPU renderer (the CPU renderer is always flat)."""
+
+    enabled: bool = field(default=False, metadata=ui(
+        "Terrain", "Real ground elevation from public elevation tiles (downloaded once "
+        "per area). Heights are meters above sea level, the same as the camera "
+        "altitude. Off is flat ground at 0 m.", work=GEOMETRY,
+    ))
+    vertical_exaggeration: float = field(default=1.0, metadata=ui(
+        "Vertical exaggeration", "Multiplies every ground height (1 = real). Also moves "
+        "the ground relative to the camera, since both are measured from sea level.",
+        0, 5, work=GEOMETRY,
+    ))
 
 
 @dataclass
@@ -432,10 +559,12 @@ class SceneConfig:
     roads: RoadsConfig
     atmosphere: AtmosphereConfig
     grade: GradeConfig = field(default_factory=GradeConfig)
+    terrain: TerrainConfig = field(default_factory=TerrainConfig)
     stars: t.Optional[StarsConfig] = None
     devmode: t.Optional["DevmodeConfig"] = None
     heat_haze: t.Optional["HeatHazeConfig"] = None
     buildings: t.Optional["BuildingConfig"] = None
+    windows: t.Optional["WindowConfig"] = None
     region_name: t.Optional[str] = None
     # Shared look file this config layers over, relative to the config file
     # (see config.layers). None for a self-contained config.

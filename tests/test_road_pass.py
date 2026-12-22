@@ -88,6 +88,7 @@ def test_build_style_table_maps_all_road_types(style_config: RoadStyleConfig):
     # Assert
     assert set(table.keys()) == {
         RoadType.HIGHWAY,
+        RoadType.HIGHWAY_RAMP,
         RoadType.MAJOR_ROAD,
         RoadType.COLLECTOR,
         RoadType.RESIDENTIAL,

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .camera.camera import create_camera
+from .camera.camera import Camera, create_camera
 from .camera.coordinates import (
     CoordinateTransformer,
     create_transformer,
@@ -23,10 +23,16 @@ from .camera.coordinates import (
 )
 from .config.paths import compute_origin
 from .config.schema import BoundsConfig, SceneConfig
+from .data.elevation_loader import load_elevation_grid
 from .data.osm_loader import load_buildings, load_land_use, load_roads
 from .data.road_classifier import classify_roads
+from .models.terrain import Terrain
 from .placement.scene_builder import build_scene
 from .scene.scene import Scene
+
+# Terrain grid points per side. Over the ground square for a 60 km far plane
+# (120 km across) that is about 59 m between points.
+TERRAIN_GRID_POINTS: int = 2048
 from .scene.scene_cache import (
     compute_scene_cache_key,
     load_scene_content,
@@ -124,6 +130,32 @@ def load_scene(
     if use_scene_cache:
         save_scene_content(cache_dir, key, _content_from_scene(scene))
     return scene
+
+
+def load_terrain(config: SceneConfig, camera: Camera, cache_dir: Path) -> Terrain:
+    """The ground under a scene: a square reaching the camera's far plane each way.
+
+    Flat at 0 m when ``[terrain]`` is off. Otherwise heights come from the
+    elevation tiles (downloaded once per area), times the vertical exaggeration.
+
+    Args:
+        config (SceneConfig): Scene configuration ([terrain], origin).
+        camera (Camera): The scene camera; the square is centered on it.
+        cache_dir (Path): Region cache directory.
+
+    Returns:
+        Terrain: The ground.
+    """
+    half = float(camera.far)
+    origin = (float(camera.position[0]) - half, float(camera.position[1]) - half)
+    if not config.terrain.enabled:
+        return Terrain.flat(origin, 2.0 * half)
+    offsets = np.linspace(0.0, 2.0 * half, TERRAIN_GRID_POINTS)
+    transformer = create_transformer(*compute_origin(config))
+    heights = load_elevation_grid(origin[0] + offsets, origin[1] + offsets, transformer, cache_dir)
+    spacing = 2.0 * half / (TERRAIN_GRID_POINTS - 1)
+    exaggerated = (heights * config.terrain.vertical_exaggeration).astype(np.float32)
+    return Terrain(origin, spacing, exaggerated)
 
 
 def _build_camera(config: SceneConfig, preset, transformer: CoordinateTransformer):

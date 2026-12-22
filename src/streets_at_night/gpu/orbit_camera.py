@@ -40,6 +40,8 @@ class OrbitCamera:
         fov_deg: Horizontal field of view in degrees.
         near: Near clip distance in meters.
         far: Far clip distance in meters.
+        min_distance: Closest zoom in meters.
+        max_distance: Farthest zoom in meters.
     """
 
     pivot: np.ndarray = field(default_factory=lambda: np.array(_DEFAULT_PIVOT))
@@ -49,6 +51,34 @@ class OrbitCamera:
     fov_deg: float = 60.0
     near: float = 0.1
     far: float = 2000.0
+    min_distance: float = _DISTANCE_MIN_M
+    max_distance: float = _DISTANCE_MAX_M
+
+    @classmethod
+    def from_camera(cls, camera: Camera, min_distance: float, max_distance: float) -> "OrbitCamera":
+        """Build an orbit that reproduces a look-at camera, pivoting on its target.
+
+        Args:
+            camera (Camera): Camera to start from.
+            min_distance (float): Closest zoom in meters.
+            max_distance (float): Farthest zoom in meters.
+
+        Returns:
+            OrbitCamera: Orbit whose eye and target match the camera's.
+        """
+        offset = np.asarray(camera.position, dtype=float) - np.asarray(camera.target, dtype=float)
+        distance = float(np.linalg.norm(offset))
+        return cls(
+            pivot=np.asarray(camera.target, dtype=float).copy(),
+            yaw_deg=math.degrees(math.atan2(offset[1], offset[0])) % 360.0,
+            pitch_deg=math.degrees(math.asin(offset[2] / distance)),
+            distance=distance,
+            fov_deg=camera.fov_deg,
+            near=camera.near,
+            far=camera.far,
+            min_distance=min_distance,
+            max_distance=max_distance,
+        )
 
     def eye_position(self) -> np.ndarray:
         """Return the camera position in ENU meters.
@@ -106,7 +136,7 @@ class OrbitCamera:
             notches (float): Scroll amount; each notch scales distance by 10%.
         """
         distance = self.distance / (_ZOOM_STEP ** notches)
-        self.distance = min(max(distance, _DISTANCE_MIN_M), _DISTANCE_MAX_M)
+        self.distance = min(max(distance, self.min_distance), self.max_distance)
 
     def reset(self) -> None:
         """Restore the default view of the person, car, and first pole."""

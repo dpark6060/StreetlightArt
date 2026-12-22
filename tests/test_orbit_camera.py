@@ -4,6 +4,7 @@
 import numpy as np
 import pytest
 
+from streets_at_night.camera.camera import Camera
 from streets_at_night.gpu.orbit_camera import OrbitCamera
 
 
@@ -91,6 +92,35 @@ def test_zoom_clamped_to_minimum_distance(orbit):
 
     # Assert
     assert orbit.distance == pytest.approx(2.0)
+
+
+def test_zoom_clamped_to_instance_maximum_distance(orbit):
+    # Arrange
+    orbit.max_distance = 50.0
+
+    # Act
+    orbit.zoom(-1000.0)
+
+    # Assert
+    assert orbit.distance == pytest.approx(50.0)
+
+
+def test_from_camera_reproduces_eye_and_target():
+    # Arrange
+    camera = Camera(
+        position=np.array([-3000.0, 8000.0, 1500.0]),
+        target=np.array([200.0, -4000.0, 300.0]),
+        fov_deg=60.0, aspect_ratio=16 / 9, near=100.0, far=60000.0,
+    )
+
+    # Act
+    orbit = OrbitCamera.from_camera(camera, 200.0, 30000.0)
+
+    # Assert
+    np.testing.assert_allclose(orbit.eye_position(), camera.position, atol=1e-6)
+    np.testing.assert_allclose(orbit.pivot, camera.target)
+    assert (orbit.near, orbit.far, orbit.fov_deg) == (100.0, 60000.0, 60.0)
+    assert (orbit.min_distance, orbit.max_distance) == (200.0, 30000.0)
 
 
 def test_reset_restores_defaults(orbit):

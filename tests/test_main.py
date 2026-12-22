@@ -23,6 +23,20 @@ def patched_dispatch():
         yield mock_run_ui
 
 
+@mock.patch.object(main_module, "load_scene", autospec=True)
+def test_cmd_render_terrain_without_gpu_refuses_before_loading(
+    mock_load_scene, default_scene_config, tmp_path
+):
+    """The CPU renderer is always flat, so a terrain render must not silently drop the hills."""
+    # Arrange
+    default_scene_config.terrain.enabled = True
+
+    # Act & Assert
+    with pytest.raises(SystemExit, match="--gpu"):
+        main_module.cmd_render(default_scene_config, "low", tmp_path / "out.png", tmp_path)
+    mock_load_scene.assert_not_called()
+
+
 def test_main_ui_default_tab_dispatches_to_run_ui_on_verify(patched_dispatch):
     # Arrange
     argv = ["streets-at-night", "ui"]

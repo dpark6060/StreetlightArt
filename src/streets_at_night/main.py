@@ -25,6 +25,7 @@ from .config.schema import HeatHazeConfig, QualityPreset, SceneConfig
 from .scene_loader import (
     bounds_to_bbox,
     load_scene,
+    load_terrain,
 )
 from .rendering.animate_service import (
     build_animate_haze,
@@ -163,6 +164,11 @@ def main() -> None:
         default=False,
         help="Rebuild the scene from scratch instead of reusing the scene cache",
     )
+    render_parser.add_argument(
+        "--gpu",
+        action="store_true",
+        help="Render with the GPU (wgpu/Metal) city renderer instead of the CPU passes",
+    )
 
     animate_parser = subparsers.add_parser(
         "animate",
@@ -252,6 +258,19 @@ def main() -> None:
         help="Directory for OSM data cache files",
     )
 
+    studio_parser = subparsers.add_parser(
+        "studio",
+        help="Open the GPU Studio: live render of the whole city with a tuning panel",
+    )
+    studio_parser.add_argument(
+        "--quality", choices=["low", "medium", "high"], default="high",
+        help="Quality preset Export renders at (default: high)",
+    )
+    studio_parser.add_argument(
+        "--cache-dir", type=Path, default=Path("cache"),
+        help="Directory for OSM data cache files",
+    )
+
     subparsers.add_parser(
         "tune",
         help="Open the GPU 3D light-tuning scene (road, building, car, person, poles)",
@@ -275,6 +294,7 @@ def main() -> None:
             height_override=args.height,
             format_override=args.format,
             use_scene_cache=not args.no_scene_cache,
+            gpu=args.gpu,
         )
     elif args.command == "animate":
         cmd_animate(args, config)
@@ -293,6 +313,13 @@ def main() -> None:
             args.config if args.config.exists() else None,
             resolve_cache_dir(args.cache_dir, config),
             initial_tab="Devmode",
+        )
+    elif args.command == "studio":
+        from .gpu.studio_app import run_studio
+        cache_dir = resolve_cache_dir(args.cache_dir, config)
+        scene = load_scene(config, args.quality, cache_dir)
+        run_studio(
+            scene, config, args.config if args.config.exists() else None, args.quality, cache_dir
         )
     elif args.command == "tune":
         from .gpu.tune_app import run_tune
@@ -623,6 +650,7 @@ def cmd_render(
     height_override: t.Optional[int] = None,
     format_override: t.Optional[str] = None,
     use_scene_cache: bool = True,
+    gpu: bool = False,
 ) -> None:
     """Render a perspective road image from the configured camera.
 
@@ -643,7 +671,15 @@ def cmd_render(
             When None, format is auto-detected from the output path extension.
         use_scene_cache (bool): When True (default), reuse the built-scene disk
             cache. Pass False to force a full rebuild.
+        gpu (bool): Render with the GPU city renderer. Not combinable with
+            no_lights.
     """
+    if gpu and no_lights:
+        raise SystemExit("--no-lights is not supported with --gpu")
+    if config.terrain.enabled and not gpu:
+        raise SystemExit(
+            "Terrain needs the GPU renderer: add --gpu, or set [terrain] enabled = false"
+        )
     cache_dir.mkdir(parents=True, exist_ok=True)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -651,6 +687,10 @@ def cmd_render(
     preset = _apply_resolution_overrides(preset, width_override, height_override)
 
     scene = load_scene(config, quality, cache_dir, use_scene_cache=use_scene_cache)
+
+    if gpu:
+        _render_gpu(scene, config, preset, output_path, format_override, cache_dir)
+        return
 
     print(f"Rendering at {preset.width}×{preset.height}...")
     backend = PillowBackend(preset.width, preset.height)
@@ -665,6 +705,34 @@ def cmd_render(
     image = backend.get_image()
     output_format = _resolve_output_format(output_path, format_override)
     image.save(str(output_path), format=output_format)
+    print(f"Done. Output: {output_path}")
+
+
+def _render_gpu(
+    scene: Scene,
+    config: SceneConfig,
+    preset: t.Any,
+    output_path: Path,
+    format_override: t.Optional[str],
+    cache_dir: Path,
+) -> None:
+    """Render the scene on its terrain with the GPU city renderer and save it.
+
+    Args:
+        scene (Scene): Built scene (its camera is the config camera).
+        config (SceneConfig): Loaded scene configuration.
+        preset: Quality preset with the output width/height.
+        output_path (Path): Where to save the image.
+        format_override (str | None): Force "png" or "tiff".
+        cache_dir (Path): Region cache directory (elevation tiles).
+    """
+    from .gpu.city_view import CityView
+
+    print(f"Rendering on the GPU at {preset.width}×{preset.height}...")
+    terrain = load_terrain(config, scene.camera, cache_dir)
+    view = CityView(scene, config, "rgba8unorm", terrain)
+    image = Image.fromarray(view.render_image(scene.camera, (preset.width, preset.height)))
+    image.save(str(output_path), format=_resolve_output_format(output_path, format_override))
     print(f"Done. Output: {output_path}")
 
 

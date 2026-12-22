@@ -59,12 +59,18 @@ def build_scene(
     """
     geom_arrays = convert_road_geometry(transformer, roads_gdf)
     road_types = list(roads_gdf["road_type"])
+    oneways = (
+        [bool(v) for v in roads_gdf["oneway"]]
+        if "oneway" in roads_gdf.columns
+        else [False] * len(road_types)
+    )
+    road_keys = _road_keys(roads_gdf)
 
     assert len(road_types) == len(geom_arrays), (
         f"Road type count ({len(road_types)}) != geometry count ({len(geom_arrays)})"
     )
 
-    segments = _build_road_segments(geom_arrays, road_types)
+    segments = _build_road_segments(geom_arrays, road_types, oneways, road_keys)
     residential_zones, commercial_zones, dark_zones = _build_zones_if_available(
         land_use_gdf, buildings_gdf, transformer, config
     )
@@ -279,21 +285,49 @@ def _build_buildings_if_configured(
     return build_buildings(buildings_gdf, residential_zones, transformer, config.buildings, rng)
 
 
+def _road_keys(roads_gdf: gpd.GeoDataFrame) -> t.List[t.Optional[str]]:
+    """Per-row road identity: OSM ``ref`` (route number), else ``name``, else None.
+
+    A multi-valued ``ref`` on a concurrent stretch ("I 215;CA 60") keys on its
+    first route, so the stretch matches the rest of that route.
+
+    Args:
+        roads_gdf (GeoDataFrame): Classified road features.
+
+    Returns:
+        list[str | None]: One key per row.
+    """
+    keys: t.List[t.Optional[str]] = [None] * len(roads_gdf)
+    for column in ("name", "ref"):  # ref last so it wins
+        if column not in roads_gdf.columns:
+            continue
+        for i, value in enumerate(roads_gdf[column]):
+            if isinstance(value, str) and value:
+                keys[i] = value.split(";")[0].strip()
+    return keys
+
+
 def _build_road_segments(
     geom_arrays: t.List[np.ndarray],
     road_types: t.List[RoadType],
+    oneways: t.List[bool],
+    road_keys: t.List[t.Optional[str]],
 ) -> t.List[RoadSegment]:
-    """Create RoadSegment objects from geometry arrays and road types.
+    """Create RoadSegment objects from geometry arrays, road types, oneway flags, and keys.
 
     Args:
         geom_arrays (list[np.ndarray]): ENU geometry arrays, one per segment.
         road_types (list[RoadType]): Road type for each segment.
+        oneways (list[bool]): One-way flag for each segment.
+        road_keys (list[str | None]): Road identity for each segment.
 
     Returns:
         list[RoadSegment]: Constructed road segments.
     """
     segments = []
-    for geom, road_type in zip(geom_arrays, road_types):
+    for geom, road_type, oneway, road_key in zip(geom_arrays, road_types, oneways, road_keys):
         width = get_default_width(road_type)
-        segments.append(RoadSegment(geometry=geom, road_type=road_type, width=width))
+        segments.append(RoadSegment(
+            geometry=geom, road_type=road_type, width=width, oneway=oneway, road_key=road_key,
+        ))
     return segments

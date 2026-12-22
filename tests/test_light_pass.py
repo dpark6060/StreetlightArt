@@ -195,14 +195,14 @@ def test_render_lights_export_no_lights_skips_draw(mock_backend, mock_camera):
 # ---------------------------------------------------------------------------
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_accumulates_linear_for_visible_light(
     mock_project, mock_backend, mock_camera, sample_light
 ):
     # Arrange
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     scene = _make_scene_with_lights([sample_light])
 
     # Act
@@ -216,14 +216,14 @@ def test_render_lights_export_accumulates_linear_for_visible_light(
     assert result["lights_drawn"] == 1
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_adds_linear_even_with_no_visible_lights(
     mock_project, mock_backend, mock_camera, sample_light
 ):
     # Arrange — light exists but is off-screen (invalid mask)
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([False])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     scene = _make_scene_with_lights([sample_light])
 
     # Act
@@ -240,7 +240,7 @@ def test_render_lights_export_adds_linear_even_with_no_visible_lights(
 # ---------------------------------------------------------------------------
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_skips_emits_core_false_light(
     mock_project, mock_backend, mock_camera
 ):
@@ -266,7 +266,7 @@ def test_render_lights_export_skips_emits_core_false_light(
     )
     screen_coords = np.array([[320.0, 180.0], [320.0, 180.0]])
     valid_mask = np.array([True, True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     scene = _make_scene_with_lights([carrier, control])
 
     # Act
@@ -276,7 +276,7 @@ def test_render_lights_export_skips_emits_core_false_light(
     assert result["lights_drawn"] == 1
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_emits_core_false_only_leaves_buffer_dark(
     mock_project, mock_backend, mock_camera
 ):
@@ -293,7 +293,7 @@ def test_render_lights_export_emits_core_false_only_leaves_buffer_dark(
     )
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     scene = _make_scene_with_lights([carrier])
 
     # Act
@@ -469,14 +469,14 @@ def test_compute_effective_brightness_matches_scalar_falloff(sample_light):
 # ---------------------------------------------------------------------------
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_applies_brightness_falloff(
     mock_project, mock_backend, mock_camera, sample_light
 ):
     # Arrange — camera far enough away that falloff measurably dims the light
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     mock_camera.position = np.array([0.0, 100.0, 5.0 + 4000.0])
     scene = _make_scene_with_lights([sample_light])
 
@@ -492,14 +492,14 @@ def test_render_lights_export_applies_brightness_falloff(
 # ---------------------------------------------------------------------------
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_skips_light_below_brightness_threshold(
     mock_project, mock_backend, mock_camera, sample_light
 ):
     # Arrange — threshold set impossibly high so all lights are culled
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     atmos = AtmosphereConfig(
         falloff_distance=8000.0,
         haze_color=(58, 32, 16),
@@ -523,14 +523,14 @@ def test_render_lights_export_skips_light_below_brightness_threshold(
 
 
 @mock.patch("streets_at_night.rendering.light_pass._apply_glow_expansion")
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_glow_expansion_disabled_uses_base_radius(
     mock_project, mock_expansion, mock_backend, mock_camera, sample_light
 ):
     # Arrange — expansion disabled
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     atmos = AtmosphereConfig(
         falloff_distance=8000.0,
         haze_color=(58, 32, 16),
@@ -551,7 +551,7 @@ def test_render_lights_export_glow_expansion_disabled_uses_base_radius(
 
 
 @mock.patch("streets_at_night.rendering.light_pass._apply_glow_expansion")
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_glow_expansion_enabled_calls_expansion(
     mock_project, mock_expansion, mock_backend, mock_camera, sample_light
 ):
@@ -559,7 +559,7 @@ def test_render_lights_export_glow_expansion_enabled_calls_expansion(
     mock_expansion.return_value = sample_light.glow_radius * 2.0
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     atmos = AtmosphereConfig(
         falloff_distance=8000.0,
         haze_color=(58, 32, 16),
@@ -580,7 +580,7 @@ def test_render_lights_export_glow_expansion_enabled_calls_expansion(
 
 
 
-@mock.patch("streets_at_night.rendering.light_pass.project_points")
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
 def test_render_lights_export_accumulates_tiny_far_light(
     mock_project, mock_backend, mock_camera
 ):
@@ -597,7 +597,7 @@ def test_render_lights_export_accumulates_tiny_far_light(
     )
     screen_coords = np.array([[320.0, 180.0]])
     valid_mask = np.array([True])
-    mock_project.return_value = (screen_coords, valid_mask)
+    mock_project.return_value = (screen_coords, valid_mask, valid_mask)
     atmos = AtmosphereConfig(
         falloff_distance=8000.0,
         haze_color=(58, 32, 16),
@@ -712,3 +712,55 @@ def test_accumulate_glow_zero_beyond_cutoff():
 
     # Assert — a pixel 50px away is outside the bounded region
     assert buffer[100, 150, 0] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# render_lights_export — off-screen centers whose glow reaches the frame
+# ---------------------------------------------------------------------------
+
+
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
+def test_render_lights_export_draws_light_just_past_frame_edge(
+    mock_project, mock_backend, mock_camera, sample_light
+):
+    # Arrange — center 20 px left of the frame; its glow tail reaches ~45 px
+    mock_project.return_value = (np.array([[-20.0, 180.0]]), np.array([True]), np.array([False]))
+    scene = _make_scene_with_lights([sample_light])
+
+    # Act
+    result = render_lights_export(scene, mock_camera, mock_backend)
+
+    # Assert — the glow spills into the left edge of the frame
+    assert result["lights_drawn"] == 1
+    buffer = mock_backend.add_linear.call_args[0][0]
+    assert buffer[180, 0].sum() > 0.0
+
+
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
+def test_render_lights_export_skips_light_whose_glow_misses_frame(
+    mock_project, mock_backend, mock_camera, sample_light
+):
+    # Arrange — far enough left that even the glow tail stays outside
+    mock_project.return_value = (np.array([[-500.0, 180.0]]), np.array([True]), np.array([False]))
+    scene = _make_scene_with_lights([sample_light])
+
+    # Act
+    result = render_lights_export(scene, mock_camera, mock_backend)
+
+    # Assert
+    assert result["lights_drawn"] == 0
+
+
+@mock.patch("streets_at_night.rendering.light_pass.project_points_full")
+def test_render_lights_export_skips_light_behind_camera(
+    mock_project, mock_backend, mock_camera, sample_light
+):
+    # Arrange
+    mock_project.return_value = (np.array([[320.0, 180.0]]), np.array([False]), np.array([False]))
+    scene = _make_scene_with_lights([sample_light])
+
+    # Act
+    result = render_lights_export(scene, mock_camera, mock_backend)
+
+    # Assert
+    assert result["lights_drawn"] == 0

@@ -28,7 +28,49 @@ from streets_at_night.models.illumination import ConeIllumination
 from streets_at_night.models.light_source import LightSource
 from streets_at_night.models.road_segment import RoadSegment
 from streets_at_night.models.road_types import RoadType
-from streets_at_night.placement.scene_builder import populate_lights
+from streets_at_night.placement.scene_builder import _road_keys, populate_lights
+
+
+def test_road_keys_prefers_ref_then_name_then_none():
+    # Arrange
+    import geopandas as gpd
+
+    roads = gpd.GeoDataFrame({
+        "ref": ["I 215", None, None],
+        "name": ["Barstow Freeway", "Highland Avenue", None],
+    })
+
+    # Act
+    keys = _road_keys(roads)
+
+    # Assert
+    assert keys == ["I 215", "Highland Avenue", None]
+
+
+def test_road_keys_concurrent_ref_keys_on_first_route():
+    # Arrange
+    import geopandas as gpd
+
+    roads = gpd.GeoDataFrame({"ref": ["I 215;CA 60"], "name": [None]})
+
+    # Act
+    keys = _road_keys(roads)
+
+    # Assert
+    assert keys == ["I 215"]
+
+
+def test_road_keys_missing_columns_returns_none():
+    # Arrange
+    import geopandas as gpd
+
+    roads = gpd.GeoDataFrame({"highway": ["motorway", "primary"]})
+
+    # Act
+    keys = _road_keys(roads)
+
+    # Assert
+    assert keys == [None, None]
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 seed = 42
 region_name = "san_bernardino"
-look = "looks/night.toml"
+look = "looks/night_v2.toml"
 
 [camera]
 lat = 34.23488095949135
@@ -24,12 +24,12 @@ render_width = 896
 render_height = 720
 
 [devmode.camera]
-pos_x = 1127.2727272727275
-pos_y = 890.9090909090885
+pos_x = 1060.5301824124208
+pos_y = -13703.362101557665
 pos_z = 800.0
-target_x = 2490.909090909091
-target_y = 945.454545454543
+target_x = 488.73069218319415
+target_y = -10272.565160182305
 target_z = 0.0
-fov = 50.74074074074074
+fov = 34.44444444444444
 near = 100.0
 far = 60000.0

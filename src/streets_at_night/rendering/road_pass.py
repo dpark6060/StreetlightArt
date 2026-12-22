@@ -21,6 +21,7 @@ StyleTable = t.Dict[RoadType, t.Tuple[t.Tuple[int, int, int], int]]
 # Hardcoded fallback — only used if scene.config.roads is somehow missing.
 _FALLBACK_PREVIEW_STYLE: StyleTable = {
     RoadType.HIGHWAY:      ((255, 215,   0), 4),
+    RoadType.HIGHWAY_RAMP: ((255, 215,   0), 3),
     RoadType.MAJOR_ROAD:   ((255, 107,  53), 3),
     RoadType.COLLECTOR:    ((255, 255, 255), 2),
     RoadType.RESIDENTIAL:  ((136, 136, 136), 1),
@@ -30,6 +31,7 @@ _FALLBACK_PREVIEW_STYLE: StyleTable = {
 
 _FALLBACK_EXPORT_STYLE: StyleTable = {
     RoadType.HIGHWAY:      (( 20,  18,  16), 4),
+    RoadType.HIGHWAY_RAMP: (( 20,  18,  16), 3),
     RoadType.MAJOR_ROAD:   (( 18,  16,  16), 3),
     RoadType.COLLECTOR:    (( 16,  14,  14), 2),
     RoadType.RESIDENTIAL:  (( 14,  12,  12), 1),
@@ -52,6 +54,8 @@ def _build_style_table(style_config: RoadStyleConfig) -> StyleTable:
     """
     return {
         RoadType.HIGHWAY:    (hex_to_rgb(style_config.highway.color), style_config.highway.width),
+        # Ramps draw in the highway style (no separate road-style config).
+        RoadType.HIGHWAY_RAMP: (hex_to_rgb(style_config.highway.color), style_config.highway.width),
         RoadType.MAJOR_ROAD: (hex_to_rgb(style_config.major_road.color), style_config.major_road.width),
         RoadType.COLLECTOR:  (hex_to_rgb(style_config.collector.color), style_config.collector.width),
         RoadType.RESIDENTIAL:(hex_to_rgb(style_config.residential.color), style_config.residential.width),

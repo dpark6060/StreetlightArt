@@ -237,6 +237,74 @@ def test_place_streetlights_empty_segments_returns_empty_list(mock_pool_factory,
     assert lights == []
 
 
+def _distinct_profiles(n: int) -> list:
+    """Return n FixtureProfiles distinguishable by brightness."""
+    return [
+        FixtureProfile(
+            fixture_color=(255, 160, 64), height=9.0, brightness=0.1 * (i + 1),
+            glow_radius=18.0, beam_angle_deg=147.0, illumination_intensity=0.75,
+            spacing=50.0, side="both",
+        )
+        for i in range(n)
+    ]
+
+
+@mock.patch("streets_at_night.placement.streetlight_placer.create_fixture_pool")
+def test_place_streetlights_same_road_key_shares_one_profile(mock_pool_factory, rng):
+    # Arrange
+    mock_pool = mock.MagicMock()
+    mock_pool.pick.side_effect = _distinct_profiles(2)
+    mock_pool_factory.return_value = mock_pool
+    geometry = np.array([[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]])
+    segments = [
+        RoadSegment(geometry=geometry, road_type=RoadType.HIGHWAY, width=12.0, oneway=True, road_key="I 215")
+        for _ in range(2)
+    ]
+
+    # Act
+    place_streetlights(segments, mock.MagicMock(), rng)
+
+    # Assert
+    assert segments[0].fixture_profile is segments[1].fixture_profile
+
+
+@mock.patch("streets_at_night.placement.streetlight_placer.create_fixture_pool")
+def test_place_streetlights_same_key_different_road_type_picks_separately(mock_pool_factory, rng):
+    # Arrange
+    mock_pool = mock.MagicMock()
+    mock_pool.pick.side_effect = _distinct_profiles(2)
+    mock_pool_factory.return_value = mock_pool
+    geometry = np.array([[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]])
+    segments = [
+        RoadSegment(geometry=geometry, road_type=RoadType.HIGHWAY, width=12.0, road_key="I 215"),
+        RoadSegment(geometry=geometry, road_type=RoadType.HIGHWAY_RAMP, width=7.0, road_key="I 215"),
+    ]
+
+    # Act
+    place_streetlights(segments, mock.MagicMock(), rng)
+
+    # Assert
+    assert segments[0].fixture_profile is not segments[1].fixture_profile
+
+
+@mock.patch("streets_at_night.placement.streetlight_placer.create_fixture_pool")
+def test_place_streetlights_unkeyed_segments_pick_separately(mock_pool_factory, rng):
+    # Arrange
+    mock_pool = mock.MagicMock()
+    mock_pool.pick.side_effect = _distinct_profiles(2)
+    mock_pool_factory.return_value = mock_pool
+    geometry = np.array([[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]])
+    segments = [
+        RoadSegment(geometry=geometry, road_type=RoadType.HIGHWAY, width=12.0) for _ in range(2)
+    ]
+
+    # Act
+    place_streetlights(segments, mock.MagicMock(), rng)
+
+    # Assert
+    assert segments[0].fixture_profile is not segments[1].fixture_profile
+
+
 def test_place_streetlights_residential_pool_can_produce_none_profile():
     # Arrange — use the real residential pool, which has 25% None weight
     # Run enough iterations to statistically guarantee we see None
@@ -464,3 +532,170 @@ def test_get_sample_distances_spaced_evenly():
     # Assert — consecutive distances differ by spacing
     for i in range(1, len(distances)):
         assert distances[i] - distances[i - 1] == pytest.approx(50.0)
+
+
+# ---------------------------------------------------------------------------
+# One-way highways and dedupe
+# ---------------------------------------------------------------------------
+
+
+from streets_at_night.placement.streetlight_placer import (  # noqa: E402
+    _dedupe_streetlights,
+    place_lights_on_segment,
+)
+
+
+def _segment(road_type, width, oneway, profile, y=0.0, length=200.0) -> RoadSegment:
+    seg = RoadSegment(
+        geometry=np.array([[0.0, y, 0.0], [length, y, 0.0]]),
+        road_type=road_type, width=width, oneway=oneway,
+    )
+    seg.fixture_profile = profile
+    return seg
+
+
+def test_place_lights_on_segment_oneway_highway_lights_right_edge_only(sample_profile, rng):
+    # Arrange — eastbound carriageway: right-hand edge is south (y < 0)
+    seg = _segment(RoadType.HIGHWAY, 12.0, True, sample_profile)
+
+    # Act
+    lights = place_lights_on_segment(seg, rng)
+
+    # Assert
+    assert lights
+    assert all(l.position[1] == pytest.approx(-6.0) for l in lights)
+
+
+def test_place_lights_on_segment_two_way_highway_lights_both_edges(sample_profile, rng):
+    # Arrange
+    seg = _segment(RoadType.HIGHWAY, 12.0, False, sample_profile)
+
+    # Act
+    lights = place_lights_on_segment(seg, rng)
+
+    # Assert
+    assert {round(float(l.position[1]), 6) for l in lights} == {-6.0, 6.0}
+
+
+def test_place_lights_on_segment_oneway_non_highway_keeps_profile_sides(sample_profile, rng):
+    # Arrange
+    seg = _segment(RoadType.MAJOR_ROAD, 8.0, True, sample_profile)
+
+    # Act
+    lights = place_lights_on_segment(seg, rng)
+
+    # Assert
+    assert {round(float(l.position[1]), 6) for l in lights} == {-4.0, 4.0}
+
+
+def test_dedupe_streetlights_drops_overlapping_pole(sample_profile, rng):
+    # Arrange — the same road mapped twice, 1 m apart
+    a = _segment(RoadType.MAJOR_ROAD, 8.0, False, sample_profile)
+    b = _segment(RoadType.MAJOR_ROAD, 8.0, False, sample_profile, y=1.0)
+    placed = [(l, a) for l in place_lights_on_segment(a, rng)]
+    placed += [(l, b) for l in place_lights_on_segment(b, rng)]
+
+    # Act
+    kept = _dedupe_streetlights(placed)
+
+    # Assert
+    assert len(kept) == len(placed) // 2
+
+
+def test_dedupe_streetlights_keeps_opposite_edges_of_one_road(sample_profile, rng):
+    # Arrange
+    seg = _segment(RoadType.RESIDENTIAL, 4.0, False, sample_profile)
+    placed = [(l, seg) for l in place_lights_on_segment(seg, rng)]
+
+    # Act
+    kept = _dedupe_streetlights(placed)
+
+    # Assert
+    assert len(kept) == len(placed)
+
+
+def test_dedupe_streetlights_highway_pole_wins_over_ramp_side_street(sample_profile, rng):
+    # Arrange — a service-road light 2 m from a highway light, listed first
+    highway = _segment(RoadType.HIGHWAY, 12.0, True, sample_profile)
+    service = _segment(RoadType.SERVICE, 3.0, True, sample_profile)
+    hw_light = place_lights_on_segment(highway, rng)[0]
+    near = LightSource(
+        position=hw_light.position + np.array([2.0, 0.0, 0.0]), color=(1, 2, 3),
+        brightness=1.0, size=0.3, glow_radius=1.0, illumination_intensity=0.5,
+    )
+
+    # Act
+    kept = _dedupe_streetlights([(near, service), (hw_light, highway)])
+
+    # Assert
+    assert kept == [hw_light]
+
+
+def _light_at(x, y, z=10.0) -> LightSource:
+    return LightSource(
+        position=np.array([x, y, z]), color=(1, 2, 3), brightness=1.0,
+        size=0.3, glow_radius=1.0, illumination_intensity=0.5,
+    )
+
+
+def test_place_lights_on_segment_oneway_ramp_lights_right_edge_only(sample_profile, rng):
+    # Arrange
+    seg = _segment(RoadType.HIGHWAY_RAMP, 7.0, True, sample_profile)
+
+    # Act
+    lights = place_lights_on_segment(seg, rng)
+
+    # Assert
+    assert lights
+    assert all(l.position[1] == pytest.approx(-3.5) for l in lights)
+
+
+def test_dedupe_streetlights_ramp_beside_mainline_keeps_its_light(sample_profile):
+    # Arrange — a ramp running 15 m beside the mainline keeps its own pole
+    highway = _segment(RoadType.HIGHWAY, 12.0, True, sample_profile)
+    ramp = _segment(RoadType.HIGHWAY_RAMP, 7.0, True, sample_profile, y=15.0)
+    hw_light, ramp_light = _light_at(0.0, -6.0), _light_at(0.0, 9.0)
+
+    # Act
+    kept = _dedupe_streetlights([(ramp_light, ramp), (hw_light, highway)])
+
+    # Assert
+    assert kept == [hw_light, ramp_light]
+
+
+def test_dedupe_streetlights_ramp_keeps_light_once_it_diverges(sample_profile):
+    # Arrange — 30 m from the mainline pole
+    highway = _segment(RoadType.HIGHWAY, 12.0, True, sample_profile)
+    ramp = _segment(RoadType.HIGHWAY_RAMP, 7.0, True, sample_profile, y=30.0)
+    hw_light, ramp_light = _light_at(0.0, -6.0), _light_at(0.0, 24.0)
+
+    # Act
+    kept = _dedupe_streetlights([(hw_light, highway), (ramp_light, ramp)])
+
+    # Assert
+    assert kept == [hw_light, ramp_light]
+
+
+def test_dedupe_streetlights_ramp_keeps_its_own_closely_spaced_lights(sample_profile):
+    # Arrange — two lights on the same ramp 15 m apart (short spacing)
+    ramp = _segment(RoadType.HIGHWAY_RAMP, 7.0, True, sample_profile)
+    a, b = _light_at(0.0, -3.5), _light_at(15.0, -3.5)
+
+    # Act
+    kept = _dedupe_streetlights([(a, ramp), (b, ramp)])
+
+    # Assert
+    assert kept == [a, b]
+
+
+def test_dedupe_streetlights_side_street_near_ramp_uses_width_rule(sample_profile):
+    # Arrange — a residential light 10 m from a ramp light is not a ramp pair
+    ramp = _segment(RoadType.HIGHWAY_RAMP, 7.0, True, sample_profile)
+    street = _segment(RoadType.RESIDENTIAL, 4.0, False, sample_profile, y=10.0)
+    ramp_light, street_light = _light_at(0.0, -3.5), _light_at(0.0, 6.5)
+
+    # Act
+    kept = _dedupe_streetlights([(ramp_light, ramp), (street_light, street)])
+
+    # Assert
+    assert kept == [ramp_light, street_light]

@@ -17,14 +17,16 @@ so a bounding box you set in Verify, a camera you frame in Preview, and lights
 you tune in Devmode all feed the same Render.
 
 The individual CLI subcommands still exist and behave exactly as before (see
-their own pages); the UI is a convenience layer on top, not a replacement.
+their own pages); the UI is a convenience layer on top, not a replacement. The
+GPU windows, [`studio`](studio.md) and [`tune`](tune.md), are separate
+commands and are not tabs here.
 
 ## Flags
 
 | Flag | Default | Description |
-|---|---|---|
+| --- | --- | --- |
 | `--tab` | `Verify` | Tab to open on launch: `Verify`, `Preview`, `Render`, `Animate`, `Devmode` |
-| `--cache-dir` | `cache` | Directory for OSM `.gpkg` and flat-map caches |
+| `--cache-dir` | `cache` | Base directory for the OSM, scene, and flat-map caches. If the config sets `region_name`, the effective directory is `<cache-dir>/<region_name>` |
 
 The global `--config` flag picks the starting TOML (default: `scene_config.toml`).
 If that file does not exist, the UI opens in a blank / save-as state — nothing
@@ -58,6 +60,22 @@ config; each tab's Save (or Render, for Preview) is what persists it.
 - If no config is loaded, Save opens a dialog; picking a new path writes the
   full working config there and adopts it as the current file.
 
+### Layered configs (place + look)
+
+A config file can name a shared look file with a top-level
+`look = "looks/night.toml"` (path relative to the config file). Loading merges
+code defaults, then the look, then the place file, so a city can still override
+any single look value. `scene_config.toml` is a place file over
+`looks/night.toml`, and the Rochester config points at the same look.
+
+Saves split the working config back apart. Place sections (`region_name`,
+`seed`, `look`, `[bounds]`, `[camera]`, `[devmode]`) go to the place file;
+everything else (lights, atmosphere, grade, buildings, roads, zones, heat haze,
+quality presets) goes to the look file, except values the place file already
+overrides, which stay in the place file. Verify and Preview only touch place
+sections. **A Devmode Save rewrites the shared look file**, so a light tweak
+made while tuning one city changes every city that uses that look.
+
 ## Background work
 
 Slow operations — downloading OSM data, building the scene, rendering, encoding
@@ -65,6 +83,13 @@ an MP4 — run on a single background worker so the window stays responsive. Onl
 **one job runs at a time**; a tab's action buttons disable while it is busy, and
 (as noted above) the tab bar locks so the result can't be orphaned. Progress
 shows in the tab's status label and, where relevant, a progress bar.
+
+Preview and Render build their scene through the same loader as the CLI, which
+pickles each built scene to `<cache-dir>/scene_cache/` (newest 5 kept). The key
+covers seed, bounds, ENU origin, the `[lights]`/`[zones]`/`[buildings]`
+sections, and the OSM cache files, so a rebuild with unchanged inputs is a few
+seconds of unpickling instead of a full placement run. Any Devmode edit also
+drops the in-memory scene so the next Preview/Render picks it up.
 
 ## The tabs
 
@@ -112,21 +137,23 @@ the buttons are disabled with an explanatory message. Full tuning guidance:
 
 ### Devmode
 
-Live lighting/atmosphere tuning against a synthetic test scene (or a real OSM
-strip via the **Real Tiles** toggle), with a dynamic property panel and a
+Live lighting/atmosphere/grade tuning against a synthetic test scene (or a real
+OSM strip via the **Real Tiles** toggle), with a dynamic property panel and a
 draggable minimap. This replaced the old standalone `devmode` window. Full
 detail: [`devmode.md`](devmode.md).
 
 ## Relationship to the CLI
 
 | You want to… | UI | CLI |
-|---|---|---|
+| --- | --- | --- |
 | Check a bounding box | Verify tab | `verify` |
 | Frame a camera | Preview tab | `preview` |
 | Render a still | Render tab | `render` |
 | Animate shimmer | Animate tab | `animate` |
 | Tune lights/atmosphere | Devmode tab | `devmode` (also opens the UI) |
-| Batch / scripted / headless render | — | `render` (use the CLI flags) |
+| Tune lights on the whole city, live on the GPU | — | [`studio`](studio.md) |
+| Tune one fixture at human scale (road, shop, car, person) | — | [`tune`](tune.md) |
+| Batch / scripted / headless render | — | `render` (use the CLI flags, `--gpu` for the GPU renderer) |
 
 High-resolution or scripted renders are still best driven from the `render` CLI
 with explicit flags; the UI is for interactive work.
@@ -134,4 +161,4 @@ with explicit flags; the UI is for interactive work.
 ## Related config
 
 - [`docs/config.md`](../config.md) — every config section and field
-- All per-tab behavior maps onto the same `scene_config.toml` the CLI uses
+- All per-tab behavior maps onto the same config file (and its look file) the CLI uses

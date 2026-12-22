@@ -1,6 +1,6 @@
-look = "looks/night.toml"
 seed = 42
 region_name = "rochester"
+look = "looks/night.toml"
 
 [camera]
 lat = 43.07162938393354

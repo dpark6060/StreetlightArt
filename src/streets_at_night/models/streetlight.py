@@ -9,7 +9,7 @@ import numpy as np
 from ..config.schema import FixturePoolEntry, FixtureProfileConfig, StreetLightConfig
 from ..utils.colors import kelvin_to_rgb
 from .illumination import BeamIllumination
-from .light_source import LightSource
+from .light_source import LightSource, LightTag
 from .road_types import RoadType
 
 
@@ -35,6 +35,8 @@ class FixtureProfile:
         illumination_intensity: Ground illumination strength in [0, 1].
         spacing: Distance between consecutive lights in meters.
         side: Where lights are placed — "both", "one", or "alternating".
+        pool_index: Index of the pool entry this profile was sampled from
+            (-1 when built directly, not picked from a pool).
         bulb_fraction: Bulb cutoff radius as a fraction of the beam radius.
         reflector_falloff: Fade exponent for the reflector band past the bulb cutoff.
     """
@@ -49,6 +51,11 @@ class FixtureProfile:
     side: str
     bulb_fraction: float = 1.0
     reflector_falloff: float = 1.0
+    pool_index: int = -1
+
+
+# Core disc radius (m) of every streetlight.
+STREETLIGHT_CORE_SIZE_M: float = 0.3
 
 
 # ---------------------------------------------------------------------------
@@ -97,10 +104,13 @@ class FixturePool:
             Optional[FixtureProfile]: A freshly sampled profile, or None if
                 this segment should have no streetlights.
         """
-        chosen = self._rng.choices(self._entries, weights=self._weights, k=1)[0]
+        index = self._rng.choices(range(len(self._entries)), weights=self._weights, k=1)[0]
+        chosen = self._entries[index]
         if chosen is None:
             return None
-        return config_to_fixture_profile(chosen, self._rng, self._color_temp_shift_k)
+        profile = config_to_fixture_profile(chosen, self._rng, self._color_temp_shift_k)
+        profile.pool_index = index
+        return profile
 
 
 # ---------------------------------------------------------------------------
@@ -139,13 +149,18 @@ class StreetLight:
             position=position,
             color=fixture_profile.fixture_color,
             brightness=fixture_profile.brightness,
-            size=0.3,
+            size=STREETLIGHT_CORE_SIZE_M,
             glow_radius=fixture_profile.glow_radius,
             illumination_intensity=fixture_profile.illumination_intensity,
             illumination=BeamIllumination(
                 fixture_profile.beam_angle_deg,
                 fixture_profile.bulb_fraction,
                 fixture_profile.reflector_falloff,
+            ),
+            tag=LightTag(
+                "streetlight",
+                _ROAD_TYPE_TO_CONFIG_ATTR.get(road_type, "residential"),
+                fixture_profile.pool_index,
             ),
         )
 
@@ -158,6 +173,7 @@ class StreetLight:
 # MINOR falls back to the residential pool since it has no dedicated config entry.
 _ROAD_TYPE_TO_CONFIG_ATTR: t.Dict[RoadType, str] = {
     RoadType.HIGHWAY: "highway",
+    RoadType.HIGHWAY_RAMP: "highway_ramp",
     RoadType.MAJOR_ROAD: "major_road",
     RoadType.COLLECTOR: "collector",
     RoadType.RESIDENTIAL: "residential",

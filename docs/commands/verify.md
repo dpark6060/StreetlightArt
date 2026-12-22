@@ -17,28 +17,31 @@ The verify pass does not run any of the rendering pipeline — it stops after th
 ## Flags
 
 | Flag | Default | Description |
-|---|---|---|
+| --- | --- | --- |
 | `--output` | `output/verify.png` | Output image path |
-| `--cache-dir` | `cache` | Directory for cached OSM `.gpkg` files |
+| `--cache-dir` | `cache` | Base directory for cached OSM `.gpkg` files. If the config sets `region_name`, the effective directory is `<cache-dir>/<region_name>` |
 
 ## What's in the plot
 
-- Roads color-coded by classification (highway / major / collector / residential / service / minor)
-- Land use polygons (commercial, industrial, parks/forests, water)
+- Roads color-coded by classification (highway / highway ramp / major / collector / residential / service / minor). `motorway_link` and `trunk_link` are their own **highway ramp** class, drawn in a lighter red than the mainline
+- Land use polygons, bucketed the same way the zone builder buckets them (residential, commercial, industrial, park, water)
 - Building footprints
-- The configured camera bounding box overlaid as a rectangle
+- The camera position (yellow star) and target (cyan dot) from `[camera]`, each labeled with its altitude in feet
+
+The plot title is hard-coded to "San Bernardino, CA" regardless of `region_name`.
 
 ## Cache behavior
 
-The first run downloads three datasets from OSM via `osmnx`:
+The first run downloads three datasets from OSM via `osmnx` into `<cache-dir>[/<region_name>]/osm/`:
 
 - `roads_<hash>.gpkg`
 - `land_use_<hash>.gpkg`
 - `buildings_<hash>.gpkg`
 
-The `<hash>` is derived from the bounding box, so changing `[bounds]` triggers a fresh download. Cache files are typically 30–100 MB depending on density; a fresh download for the default San Bernardino bbox takes ~30–60 seconds depending on OSM API load.
+The `<hash>` is derived from the bounding box, the per-dataset download parameters, and an internal cache schema version, so changing `[bounds]` triggers a fresh download, and so does a code change that bumps the schema (the roads cache now keeps the OSM `ref` column, which groups a road's segments for fixture picks). Cache files are typically 30–100 MB depending on density; a fresh download for the default San Bernardino bbox takes ~30–60 seconds depending on OSM API load.
 
 ## Related config
 
 - [`[bounds]`](../config.md#bounds) — controls what gets downloaded
-- [`[camera]`](../config.md#camera) — drives the camera-frustum overlay on the plot
+- `region_name` — names the per-city cache subdirectory
+- [`[camera]`](../config.md#camera) — drives the camera/target markers on the plot

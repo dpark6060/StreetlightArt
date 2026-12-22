@@ -160,6 +160,22 @@ def test_wgs84_to_enu_batch_matches_single(transformer):
     assert batch_result[0, 2] == pytest.approx(single_up, abs=0.01)
 
 
+def test_enu_to_wgs84_batch_inverts_wgs84_to_enu_batch(transformer):
+    # Arrange
+    lats = np.array([[_ORIGIN_LAT, _EAST_LAT], [34.0, 34.3]])
+    lons = np.array([[_ORIGIN_LON, _EAST_LON], [-117.5, -117.1]])
+    enu = transformer.wgs84_to_enu_batch(lats.ravel(), lons.ravel())
+
+    # Act
+    back_lats, back_lons = transformer.enu_to_wgs84_batch(
+        enu[:, 0].reshape(2, 2), enu[:, 1].reshape(2, 2)
+    )
+
+    # Assert — same shape out as in, round trip within a millimeter
+    np.testing.assert_allclose(back_lats, lats, atol=1e-8)
+    np.testing.assert_allclose(back_lons, lons, atol=1e-8)
+
+
 # ---------------------------------------------------------------------------
 # convert_road_geometry
 # ---------------------------------------------------------------------------

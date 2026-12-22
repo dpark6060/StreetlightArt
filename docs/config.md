@@ -1,15 +1,17 @@
 # `scene_config.toml` reference
 
-Every parameter that controls scene generation, rendering, and animation lives in `scene_config.toml` at the project root. The file is **optional** — if it doesn't exist, all defaults are used. You only need to specify values you want to override; everything else falls back to built-in defaults defined in `src/streets_at_night/config/defaults.py`.
+Every parameter that controls scene generation, rendering, and animation comes from a TOML config file, `scene_config.toml` at the project root unless you pass `--config`. The file is **optional**. If it doesn't exist, all defaults are used. You only need to specify values you want to override; everything else falls back to built-in defaults defined in `src/streets_at_night/config/defaults.py`. The defaults listed below are those built-in values. The shipped `looks/night.toml` overrides many of them.
 
-Deep merge applies at every nesting level, so you can override a single sub-key without repeating the whole section. The exception is **list-valued** keys (e.g. `[[heat_haze.layers]]`) — providing any layer entries replaces the entire default list.
+Deep merge applies at every nesting level, so you can override a single sub-key without repeating the whole section. The exception is **list-valued** keys (e.g. `[[heat_haze.layers]]`, `[[lights.streetlights.highway]]`): providing any entries replaces the entire default list. Keys that aren't in the schema are ignored.
 
 ## Sections
 
+- [Place and look files](#place-and-look-files)
 - [`[camera]`](#camera)
 - [`[bounds]`](#bounds)
 - [`[quality.low]` / `[quality.medium]` / `[quality.high]`](#qualitylow--qualitymedium--qualityhigh)
 - [`seed`](#seed)
+- [`region_name`](#region_name)
 - [`[roads.export.<road_type>]`](#roadsexportroad_type)
 - [`[roads.preview.<road_type>]`](#roadspreviewroad_type)
 - [`[zones.colors]`](#zonescolors)
@@ -17,11 +19,15 @@ Deep merge applies at every nesting level, so you can override a single sub-key 
 - [`[zones.house.exterior_colors]`](#zoneshouseexterior_colors)
 - [`[zones]` tile settings](#zones-tile-settings)
 - [`[lights.streetlights]`](#lightsstreetlights)
-- [Light Rendering: glow_radius vs illumination_radius](#light-rendering-glow_radius-vs-illumination_radius)
+- [Light rendering: glow vs ground pool](#light-rendering-glow-vs-ground-pool)
 - [`[lights.cars]`](#lightscars)
 - [`[lights.commercial]`](#lightscommercial)
 - [`[lights.illumination]`](#lightsillumination)
+- [`[buildings]`](#buildings)
+- [`[windows]`](#windows)
 - [`[atmosphere]`](#atmosphere)
+- [`[grade]`](#grade)
+- [`[terrain]`](#terrain)
 - [`[stars]`](#stars)
 - [`[heat_haze]`](#heat_haze)
 - [`[devmode]`](#devmode)
@@ -29,12 +35,28 @@ Deep merge applies at every nesting level, so you can override a single sub-key 
 
 ---
 
+## Place and look files
+
+A config can be split in two: a **place** file that says where a city is and how it's framed, and a shared **look** file that says how the night looks. The place file names its look with a top-level key, relative to the place file:
+
+```toml
+look = "looks/night.toml"
+```
+
+Loading merges `DEFAULTS` ← look ← place, so a city can still override any single look value. A look file can't name its own `look` (no nesting), and a missing look file is an error.
+
+The place file owns these top-level keys: `look`, `region_name`, `bounds`, `camera`, `devmode`, `seed`, `terrain`. Everything else (`lights`, `atmosphere`, `grade`, `buildings`, `roads`, `zones`, `quality`, `stars`, `heat_haze`) belongs to the look.
+
+Saving from devmode, `tune`, or `studio` splits the config back apart: place keys go to the place file, everything else to the look file. A look value the place file already overrides stays in the place file, so a city's override never leaks into the shared look. A config with no `look` key is self-contained and saves to one file.
+
+The shipped `scene_config.toml` (San Bernardino) and `scene_config_NewDevmode_Rochester.toml` both point at `looks/night.toml`.
+
 ## `[camera]`
 
 Camera position and orientation in WGS84.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `lat` | float | 34.2349 | Camera latitude |
 | `lon` | float | -117.3116 | Camera longitude |
 | `altitude_ft` | float | 5186.0 | Camera height in feet |
@@ -45,14 +67,16 @@ Camera position and orientation in WGS84.
 | `near` | float | 100.0 | Near clipping plane in meters |
 | `far` | float | 60000.0 | Far clipping plane in meters |
 
-Used by: [`render`](commands/render.md), [`preview`](commands/preview.md), [`animate`](commands/animate.md).
+The ENU origin is the camera/target midpoint, and the UTM zone is derived from that origin, so any city projects correctly.
+
+Used by: [`render`](commands/render.md), [`preview`](commands/preview.md), [`animate`](commands/animate.md), `studio`.
 
 ## `[bounds]`
 
 Bounding box for the OSM data download. The larger this is, the longer the initial download and the more segments in the scene.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `north` | float | 34.35 | Northern edge in degrees |
 | `south` | float | 33.95 | Southern edge in degrees |
 | `east` | float | -117.05 | Eastern edge in degrees |
@@ -62,36 +86,42 @@ Used by: [`verify`](commands/verify.md), [`render`](commands/render.md), [`previ
 
 ## `[quality.low]` / `[quality.medium]` / `[quality.high]`
 
-Output resolution for static renders. Also controls the internal illumination resolution and ground tile detail.
+Output resolution for static renders. Also controls the internal illumination resolution of the CPU renderer.
 
 | Key | Type | Default (low / medium / high) | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `width` | int | 1920 / 3840 / 7680 | Output width in pixels |
 | `height` | int | 1080 / 2160 / 4320 | Output height in pixels |
-| `illumination_resolution_multiplier` | float | 0.5 / 0.75 / 1.0 | Scale factor for the light buffer's resolution |
-| `ground_tile_resolution` | float | 4.0 / 2.0 / 1.0 | Meters per pixel for ground tiles (lower = finer) |
+| `illumination_resolution_multiplier` | float | 0.5 / 0.75 / 1.0 | Scale factor for the CPU light buffer's resolution. Not used by the GPU renderer. |
+| `ground_tile_resolution` | float | 4.0 / 2.0 / 1.0 | Unused. Parsed but nothing reads it. |
 
-Used by: [`render`](commands/render.md), [`preview`](commands/preview.md) (for screenshots).
+Used by: [`render`](commands/render.md) (CPU and `--gpu`), `studio` Export, [`preview`](commands/preview.md) (for screenshots).
 
 ## `seed`
 
 Top-level integer seed for reproducible procedural generation (house colors, light placement, star field). Default: `42`.
 
+## `region_name`
+
+Optional top-level string naming the city, e.g. `"san_bernardino"`. It's used as a suffix on the flat-map output filename and is part of the scene-cache key, so two cities with otherwise matching settings don't share caches. Default: unset.
+
 ## `[roads.export.<road_type>]`
 
-Road line colors and widths for the **export** render path. Defaults are very dark asphalt tones — roads are barely visible without illumination, but slightly brighter than the surrounding ground (`#080706`), so they pop where streetlights and car headlights illuminate them.
+Road colors and widths for the **export** render path. Defaults are very dark asphalt tones. Roads are barely visible without illumination, but slightly brighter than the surrounding ground (`#080706`), so they pop where streetlights and car headlights illuminate them. The GPU renderer uses `color` for its road ribbons and ignores `width`.
 
 Each road type (`highway`, `major_road`, `collector`, `residential`, `service`, `minor`) has two fields:
 
 | Field | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `color` | str | Hex color of the road line |
 | `width` | int | Base line width in pixels (scaled by perspective distance) |
+
+Highway ramps (`motorway_link` / `trunk_link`, road type `highway_ramp`) have no style entry of their own. They're drawn with the `highway` style but get their own streetlight pool and traffic density.
 
 Defaults:
 
 | Road Type | Color | Width |
-|---|---|---|
+| --- | --- | --- |
 | `highway` | `"#141210"` | 4 |
 | `major_road` | `"#121010"` | 3 |
 | `collector` | `"#100E0E"` | 2 |
@@ -101,10 +131,10 @@ Defaults:
 
 ## `[roads.preview.<road_type>]`
 
-Road line colors and widths for the **interactive preview**. Same structure as export, but defaults are bright colors for easy navigation.
+Road line colors and widths for the **interactive preview**. Same structure as export, but defaults are bright colors for easy navigation. Ramps use the `highway` entry here too.
 
 | Road Type | Color | Width |
-|---|---|---|
+| --- | --- | --- |
 | `highway` | `"#FFD700"` (gold) | 4 |
 | `major_road` | `"#FF6B35"` (orange) | 3 |
 | `collector` | `"#FFFFFF"` (white) | 2 |
@@ -114,33 +144,33 @@ Road line colors and widths for the **interactive preview**. Same structure as e
 
 ## `[zones.colors]`
 
-Base fill colors for each zone type. These represent very dark night ambient light — in production use they are nearly black. Set bright colors here when debugging zone boundaries.
+Base fill colors for each zone type. These represent very dark night ambient light. In production use they are nearly black. Set bright colors here when debugging zone boundaries.
 
 | Key | Default | Controls |
-|---|---|---|
+| --- | --- | --- |
 | `commercial` | `"#0A0A0C"` | Commercial and retail areas |
 | `industrial` | `"#080808"` | Industrial areas |
 | `park_forest` | `"#040804"` | Parks, gardens, forests |
 | `water` | `"#040408"` | Water bodies |
-| `road_surface` | `"#0C0C0C"` | Road surface fill in ground tiles |
+| `road_surface` | `"#0C0C0C"` | Road surface fill in CPU ground tiles |
 | `default_ground` | `"#080706"` | Unzoned areas |
 
 ## `[zones.house]`
 
-Parameters for synthetic house generation within residential zones.
+Parameters for synthetic house lots within residential zones. Houses render as extruded buildings with lit windows (see [`[buildings]`](#buildings)); they no longer emit point lights. All of these are baked in at scene build.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `yard_base_color` | str | `"#060A04"` | Base hex color for yard fill |
 | `yard_variation` | int | 2 | Per-channel RGB noise added to yard color |
 | `footprint_coverage` | float | 0.65 | Fraction of lot area covered by house footprint |
 | `lot_width` | float | 15.0 | Synthetic lot width in meters |
 | `lot_depth` | float | 25.0 | Synthetic lot depth in meters |
-| `setback` | float | 10.0 | Distance from road edge to house front in meters |
+| `setback` | float | 10.0 | Unused. Parsed but nothing reads it. |
 
 ## `[zones.house.exterior_colors]`
 
-Weighted color pool for house exterior color selection. Each entry is a `["#hexcolor", weight]` pair. Higher weight = more likely to be picked.
+Weighted color pool for house exterior color selection. Each entry is a `["#hexcolor", weight]` pair. Higher weight = more likely to be picked. The default pool has five near-black browns at weight 1.0.
 
 ```toml
 [zones.house.exterior_colors]
@@ -148,33 +178,65 @@ colors = [
     ["#0D0A08", 1.0],
     ["#0C0907", 1.0],
     ["#0B0808", 1.0],
+    ["#0A0907", 1.0],
+    ["#0C0A09", 1.0],
 ]
 ```
 
 ## `[zones]` tile settings
 
+Used only by the CPU export's ground tile cache.
+
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `tile_size_meters` | float | 256.0 | World-space size of each ground tile in meters |
 | `tile_resolution_px` | int | 128 | Pixel resolution per tile |
 
 ## `[lights.streetlights]`
 
-Streetlight fixtures per road type. Each road type (`highway`, `major_road`, `collector`, `residential`, `service`) has a pool of weighted fixture entries. When placing lights along a segment, one entry is drawn from the pool by weight — the selected fixture type is used for the entire segment. A `profile = null` entry (i.e., `weight` with no profile) represents no lights on that segment.
+Streetlight fixtures per road type. Each road type (`highway`, `highway_ramp`, `major_road`, `collector`, `residential`, `service`) has a pool of weighted fixture entries. One entry is drawn from the pool by weight per road: segments that share a road type and OSM road key share one pick, so both carriageways of a named highway match. Unkeyed segments pick their own. A `profile`-less entry (just `weight`) is the unlit share for that road type. See [`streetlight_tuning.md`](streetlight_tuning.md) for researched values.
+
+One section-level key sits beside the pools:
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `color_temp_shift_k` | float | 0.0 | City-wide Kelvin offset added to every streetlight's `color_temp_k`. Raise it to push the whole scene from sodium toward LED in one edit. |
 
 Each fixture profile has these fields:
 
-| Field | Type | Description |
-|---|---|---|
-| `weight` | float | Relative probability this fixture type is selected for a segment |
-| `color` | str | Hex color of the light point (the glow dot) |
-| `height_min` / `height_max` | float | Pole height range in meters |
-| `brightness_min` / `brightness_max` | float | Brightness scalar range (0–1) |
-| `glow_radius` | float | Radius of the light glow halo in meters |
-| `illumination_radius` | float | Radius of ground illumination splat in meters |
-| `illumination_intensity` | float | Opacity of the ground illumination splat (0–1) |
-| `spacing_min` / `spacing_max` | float | Distance between lights along the segment in meters |
-| `side` | str | Placement side: `"both"`, `"alternating"`, or `"one"` |
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `weight` | float | required | Relative probability this fixture is picked (on the pool entry, not the profile) |
+| `color_temp_k` | float | required | Lamp color as a blackbody temperature. ~2000 K is high-pressure sodium, 2700-3000 K warm LED, 4000-5000 K white LED. |
+| `saturation` | float | 1.0 | Pushes the color past the pure blackbody color (>1) or toward gray (<1). Sodium reads best around 1.2-1.4. |
+| `height_min` / `height_max` | float | required | Pole height range in meters |
+| `brightness_min` / `brightness_max` | float | required | Brightness range of the lamp itself (its core and glow) |
+| `glow_radius` | float | required | Radius of the glow halo in meters |
+| `beam_angle_deg` | float | required | Full cone angle. Sets the pool's outer edge: radius = height × tan(angle / 2). Near 180 the pool gets very wide. |
+| `illumination_intensity` | float | required | Strength of the ground pool, independent of how bright the lamp looks |
+| `bulb_fraction` | float | 1.0 | Share of the pool radius lit directly by the bulb. Past it only the reflector lights the ground and the pool fades out. |
+| `reflector_falloff` | float | 1.0 | Fade exponent for the outer reflector band. 1 is gentle; higher dies off faster for a tighter pool. |
+| `spacing_min` / `spacing_max` | float | required | Distance between poles along the road in meters |
+| `side` | str | required | Placement side: `"both"`, `"alternating"`, or `"one"` |
+
+The ground pool is always physical: inverse-square with cosine incidence, `1 / (1 + (r/h)^2)^1.5`, cut off at `h × tan(beam/2)`. The peak is scaled by `(13.5 m / h)^2`, so a shorter pole gives a smaller, brighter pool and total light depends on intensity alone. With `bulb_fraction = 1.0` and `reflector_falloff = 1.0` you get a single-cutoff pool.
+
+One-way highway and ramp segments are lit on their right-hand (outer) edge only, whatever `side` says, so a divided highway's median rows don't double up. Near-duplicate poles where ways overlap or ramps merge are removed after placement.
+
+A profile without `color_temp_k` or `beam_angle_deg` fails to load with a message about the Kelvin/beam-angle migration. The old `color` and `illumination_radius` profile fields are gone.
+
+Default pools (all lit profiles use the same height, brightness, glow, beam, intensity, and spacing within a road type; only color varies):
+
+| Road type | Pool mix | Height (m) | Brightness | Glow (m) | Beam (deg) | Intensity | Spacing (m) | Side |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `highway` | 90% 2000 K sodium, 10% 5000 K LED | 12-15 | 0.85-1.0 | 25 | 150 | 0.9 | 40-60 | both |
+| `highway_ramp` | 100% 2000 K sodium | 10-12 | 0.7-0.85 | 20 | 150 | 0.7 | 50-70 | both |
+| `major_road` | 55% 2000 K, 35% 5000 K, 10% 2700 K | 8-10 | 0.75-0.9 | 18 | 148 | 0.75 | 35-50 | both |
+| `collector` | 40% 2000 K, 40% 5000 K, 20% 2700 K | 7-9 | 0.65-0.85 | 14 | 140 | 0.65 | 45-65 | alternating |
+| `residential` | 25% unlit, 30% 2700 K, 25% 5000 K, 15% 2000 K, 5% 2400 K decorative | 5-7 (decorative 4-5) | 0.5-0.7 (decorative 0.45-0.65) | 10 (decorative 8) | 136 | 0.5 (decorative 0.45) | 80-120 (decorative 60-80) | one (decorative both) |
+| `service` | 70% unlit, 20% 5000 K, 10% 2000 K | 4-6 | 0.4-0.6 | 8 | 135 | 0.4 | 80-150 | one |
+
+Saturation defaults per color: 2000 K uses 1.3, 2400/2700 K use 1.1, 5000 K uses 1.0. No default profile sets `bulb_fraction` or `reflector_falloff`.
 
 To override a road type's fixture pool, replace the entire pool for that road type. The example below replaces highway lights with a single fixture type (cool LED white):
 
@@ -183,52 +245,85 @@ To override a road type's fixture pool, replace the entire pool for that road ty
 weight = 1.0
 
 [lights.streetlights.highway.profile]
-color = "#E8F0FF"
+color_temp_k = 5000.0
+saturation = 1.0
 height_min = 12.0
 height_max = 15.0
 brightness_min = 0.85
 brightness_max = 1.0
 glow_radius = 25.0
-illumination_radius = 40.0
+beam_angle_deg = 150.0
 illumination_intensity = 0.9
+bulb_fraction = 0.4
+reflector_falloff = 2.0
 spacing_min = 40.0
 spacing_max = 60.0
 side = "both"
 ```
 
-## Light Rendering: glow_radius vs illumination_radius
+## Light rendering: glow vs ground pool
 
 Every light has two independent visual effects that run in separate render passes.
 
-**`glow_radius`** — the atmospheric halo around the light source itself. Drawn in `light_pass.py` as concentric rings of decreasing opacity that approximate a Gaussian falloff. Measured in world meters; projected to screen pixels via `glow_radius / camera_distance × focal_length`. Glow radius expands with camera distance using the atmospheric scatter formula (`glow_radius × (1 + distance / scatter_distance)`), so distant lights appear hazier and bloom wider. This is the bright orb visible around each light source.
+**Glow** (`glow_radius`, `sign_glow_radius`, ...) is the halo around the light source itself, drawn in `light_pass.py` into the linear light buffer. Measured in world meters; projected to screen pixels via `glow_radius / camera_distance × focal_length`, and dropped when it's under 2 px. The halo is a gaussian core plus a power-law glare tail, shaped by the `glow_*` keys in [`[atmosphere]`](#atmosphere). When `glow_expansion_enabled` is on, the radius grows with distance as `glow_radius × (1 + distance / scatter_distance)`. A bright core disc is drawn on top.
 
-**`illumination_radius`** — the soft pool of colored light falling on the ground around the source. Drawn in `illumination_pass.py` as concentric rings on a separate RGBA layer, then Gaussian-blurred before compositing. Also measured in world meters and perspective-projected, but with a fixed 4× screen scale factor applied before blurring — so pools appear noticeably wider and softer than halos. Illumination radius does **not** expand with camera distance. Pool intensity is controlled independently by `illumination_intensity` (0–1).
+**Ground pool** is the light falling on the ground, accumulated in world space in `illumination_pass.py` (a top-down illumination map, sampled through the per-pixel ground raycast). Streetlights and parking lights use the physical pool described under [`[lights.streetlights]`](#lightsstreetlights). Signs, storefronts, and taillights use an authored cone: flat at full strength out to `*_illumination_inner_fraction × radius`, then fading with the `*_illumination_falloff` curve to `*_illumination_radius`. Headlights cast one directional cone along the car's travel bearing. Pool peak = `illumination_brightness / 255 × illumination_intensity × brightness after extinction`. Stacked pools are compressed by the soft knee in [`[lights.illumination]`](#lightsillumination).
 
-**How they interact:** the two passes are completely independent. Glow is "light in the air"; illumination is "light on the ground." Zeroing out either has no effect on the other. Both composite additively on top of the ground layer, so overlapping pools and halos accumulate naturally.
+**How they interact:** the two passes are completely independent. Glow is "light in the air"; the pool is "light on the ground." Zeroing out either has no effect on the other. Both add into the unclamped linear buffer, so overlapping pools and halos accumulate, and only the compositor tone-maps.
 
 **Quick tuning:**
 
 | Goal | What to change |
-|---|---|
-| Larger bright orb | Increase `glow_radius` |
-| Larger / brighter ground pool | Increase `illumination_radius` or `illumination_intensity` |
-| Distant lights bloom more | Decrease `scatter_distance` in `[atmosphere]` |
-| Keep orb, remove ground pool | Set `illumination_intensity = 0.0` |
+| --- | --- |
+| Larger halo | Increase `glow_radius` |
+| Brighter halos everywhere | Increase `glow_max_alpha` in `[atmosphere]` |
+| Wider streetlight pool | Increase `beam_angle_deg` or pole height |
+| Brighter streetlight pool | Increase `illumination_intensity` |
+| Tight bright core with a faded edge | Lower `bulb_fraction`, raise `reflector_falloff` |
+| Brighter ground pools everywhere | Increase `illumination_brightness` in `[atmosphere]` |
+| Distant lights bloom more | Enable `glow_expansion_enabled` and decrease `scatter_distance` |
+| Keep halo, remove ground pool | Set `illumination_intensity = 0.0` |
 
 ## `[lights.cars]`
 
-Controls car density, headlight/taillight separation, and color pools per road type.
+Controls car density, lamp brightness, headlight beams, taillight spill, and color pools. Every car is a headlight pair plus a taillight pair.
+
+**Traffic:**
 
 | Key | Type | Default | Description |
-|---|---|---|---|
-| `separation_min` / `separation_max` | float | 1.6 / 2.4 | Distance between headlight pair and taillight pair in meters |
+| --- | --- | --- | --- |
+| `separation_min` / `separation_max` | float | 1.6 / 2.4 | Distance between a car's two lamps in meters |
 | `density_highway_min` / `density_highway_max` | float | 25.0 / 50.0 | Spacing between cars on highways in meters |
+| `density_ramp_min` / `density_ramp_max` | float | 120.0 / 300.0 | Spacing on highway ramps |
 | `density_major_min` / `density_major_max` | float | 40.0 / 80.0 | Spacing on major roads |
 | `density_collector_min` / `density_collector_max` | float | 80.0 / 150.0 | Spacing on collector roads |
 | `density_residential_min` / `density_residential_max` | float | 150.0 / 400.0 | Spacing on residential roads |
 | `density_service_min` / `density_service_max` | float | 300.0 / 800.0 | Spacing on service roads |
 
 Higher spacing values = fewer cars. The actual spacing for each segment is drawn uniformly from the min/max range.
+
+**Headlights:** one directional ground cone per car along its travel bearing.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `headlight_brightness_min` / `headlight_brightness_max` | float | 0.7 / 0.9 | Lamp brightness range |
+| `headlight_glow_radius` | float | 8.0 | Glow halo radius in meters |
+| `headlight_illumination_intensity` | float | 0.6 | Beam strength on the road |
+| `headlight_beam_length` | float | 25.0 | How far ahead the beam reaches, in meters |
+| `headlight_beam_angle_deg` | float | 40.0 | Full horizontal beam angle |
+| `headlight_illumination_inner_fraction` | float | 0.3 | Share of the beam length at full strength before it fades |
+| `headlight_illumination_falloff` | float | 1.5 | Fade curve toward the beam's end; higher fades sooner |
+
+**Taillights:** a small round red spill behind the car.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `taillight_brightness_min` / `taillight_brightness_max` | float | 0.3 / 0.5 | Lamp brightness range |
+| `taillight_glow_radius` | float | 3.0 | Glow halo radius in meters |
+| `taillight_illumination_radius` | float | 2.0 | Spill radius in meters |
+| `taillight_illumination_intensity` | float | 0.1 | Spill strength |
+| `taillight_illumination_inner_fraction` | float | 0.0 | Share of the spill at full strength before it fades |
+| `taillight_illumination_falloff` | float | 2.0 | Fade curve of the spill edge |
 
 ### `[lights.cars.headlight_colors]` / `[lights.cars.taillight_colors]`
 
@@ -255,85 +350,216 @@ colors = [
 ]
 ```
 
-> **Note:** Car color pools and separation are parsed from TOML but not yet wired to the runtime placement code — the placer currently uses hardcoded values. Car density IS config-driven.
-
 ## `[lights.commercial]`
 
-Controls lights placed in commercial zones: signs, parking lots, and storefronts. Each sub-type has a color pool, brightness range, glow radius, and illumination radius.
+Controls lights placed in commercial zones: signs, parking lots, and storefronts. Each sub-type has a color pool (`sign_colors`, `parking_colors`, `storefront_colors`, same `colors = [...]` format as the car pools), a brightness range, a glow radius, and a ground pool.
 
-**Sign lights:**
+**Sign lights** (authored cone spill):
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `sign_brightness_min` / `sign_brightness_max` | float | 0.6 / 0.9 | Brightness range |
 | `sign_glow_radius` | float | 12.0 | Glow halo radius in meters |
-| `sign_illumination_radius` | float | 20.0 | Ground illumination radius in meters |
+| `sign_illumination_radius` | float | 20.0 | Ground spill radius in meters |
+| `sign_illumination_intensity` | float | 0.7 | Spill strength |
+| `sign_illumination_inner_fraction` | float | 0.0 | Share of the spill at full strength before it fades |
+| `sign_illumination_falloff` | float | 2.0 | Fade curve of the spill edge |
 
 Default sign color pool: 35% warm white, 12% red, 12% blue, 10% green, 10% yellow, 8% purple, 8% orange, 5% pink.
 
-**Parking lot lights:**
+**Parking lot lights** (pole-mounted, physical pool like a streetlight):
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `parking_brightness_min` / `parking_brightness_max` | float | 0.75 / 0.9 | Brightness range |
-| `parking_glow_radius` | float | 20.0 | Glow halo radius in meters |
-| `parking_illumination_radius` | float | 30.0 | Ground illumination radius in meters |
-| `parking_grid_spacing_min` / `parking_grid_spacing_max` | float | 20.0 / 30.0 | Grid spacing between lights in meters |
+| `parking_glow_radius` | float | 1.5 | Glow halo radius in meters |
+| `parking_height_min` / `parking_height_max` | float | 8.0 / 12.0 | Pole height range in meters |
+| `parking_beam_angle_deg` | float | 160.0 | Full cone angle; pool radius = height × tan(angle / 2) |
+| `parking_bulb_fraction` | float | 0.3 | Share of the pool lit directly by the bulb |
+| `parking_reflector_falloff` | float | 3.0 | Fade exponent of the outer reflector band |
+| `parking_illumination_intensity` | float | 0.8 | Pool strength |
+| `parking_grid_spacing_min` / `parking_grid_spacing_max` | float | 40.0 / 45.0 | Grid spacing between lot poles in meters |
 
 Default parking color pool: 70% LED white, 30% sodium.
 
-**Storefront lights:**
+**Storefront lights** (authored cone spill):
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `storefront_brightness_min` / `storefront_brightness_max` | float | 0.5 / 0.7 | Brightness range |
 | `storefront_glow_radius` | float | 8.0 | Glow halo radius in meters |
-| `storefront_illumination_radius` | float | 12.0 | Ground illumination radius in meters |
-| `storefront_spacing_min` / `storefront_spacing_max` | float | 5.0 / 8.0 | Spacing between storefront lights along building edge in meters |
+| `storefront_illumination_radius` | float | 12.0 | Ground spill radius in meters |
+| `storefront_illumination_intensity` | float | 0.5 | Spill strength |
+| `storefront_illumination_inner_fraction` | float | 0.0 | Share of the spill at full strength before it fades |
+| `storefront_illumination_falloff` | float | 2.0 | Fade curve of the spill edge |
+| `storefront_spacing_min` / `storefront_spacing_max` | float | 5.0 / 8.0 | Spacing between storefront lights along a building face in meters |
 
 Default storefront color pool: 60% warm white, 25% warm yellow, 15% fluorescent.
-
-> **Note:** Commercial light configs are parsed from TOML but not yet wired to the runtime placement code — factories currently use hardcoded values.
 
 ## `[lights.illumination]`
 
 A soft knee applied once to the finished ground illumination map, taming blown-out patches where parking-lot and storefront pools stack on top of each other. Values below `knee_start` pass through unchanged; above it they compress smoothly and asymptote toward `knee_max`, so overlapping pools still read brighter than a single pool but can never blow out. Set `knee_max <= knee_start` to disable it entirely.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `knee_start` | float | 1.5 | Linear intensity where compression begins; below this the map is untouched |
 | `knee_max` | float | 4.0 | Asymptotic intensity ceiling the compressed values approach but never reach |
 
-## `[atmosphere]`
+## `[buildings]`
 
-Controls distance-based color blending, horizon glow, atmospheric haze, and the corner vignette in the export render.
+Extruded building masses (walls and roofs) from OSM footprints and residential house lots. Lit windows are configured in [`[windows]`](#windows). Omit the whole section, or set `enabled = false`, to skip buildings. Every key here is part of the scene cache key.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
-| `falloff_distance` | float | 8000.0 | Distance (m) at which lights begin to dim noticeably |
-| `haze_color` | str | `"#3A2010"` | Tint color blended with distant lights and ground |
-| `scatter_distance` | float | 10000.0 | Distance (m) at which atmospheric scatter doubles the glow radius |
-| `max_distance` | float | 20000.0 | Distance (m) at which lights fade out completely |
-| `glow_expansion_enabled` | bool | `false` | Enable distance-based glow radius expansion |
-| `glow_max_alpha` | int | 80 | Max alpha (0–255) for the additional glow halo |
-| `glow_falloff_steepness` | float | 1.0 | Steepness of the alpha rolloff for the additional glow |
-| `min_brightness_threshold` | float | 0.05 | Below this brightness a light is skipped entirely |
-| `illumination_brightness` | int | 60 | Default brightness scalar (0–255) for illumination splats |
-| `illumination_min_radius` | float | 15.0 | Minimum ground illumination radius (px) regardless of distance |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Master switch |
+| `floor_height_m` | float | 3.2 | Height per `building:levels` level |
+| `height_jitter` | float | 0.12 | Random fractional jitter applied only to heights that fall back to `height_defaults` (a real `height` tag or level count is used as-is) |
+| `building_max_distance_m` | float | 12000.0 | Buildings farther than this are not drawn |
+| `wall_color` | str | `"#0B0A09"` | Base wall color |
+| `roof_color` | str | `"#080807"` | Roof color |
+| `face_shade_strength` | float | 0.2 | How different walls facing different directions look (a fixed moonlight cue) |
+
+Each building is classed `residential` or `commercial` at scene build: by its OSM `building` tag when the tag is specific (house, apartments, ... vs retail, office, ...), otherwise by whether it stands in a residential zone. The class and the building's height pick its window style.
+
+The old `window_*` keys moved to `[windows]`. A `[buildings]` table that still has them fails to load with a message saying so.
+
+### `[buildings.height_defaults]`
+
+Height in meters by OSM `building` tag, used when a footprint has neither a `height` nor a `building:levels` tag. Unknown tags use `default`.
+
+| Tag | Default height (m) |
+| --- | --- |
+| `house`, `detached`, `residential`, `garage` | 4.5 |
+| `apartments` | 9.6 |
+| `retail`, `commercial`, `office` | 6.5 |
+| `industrial`, `warehouse` | 8.0 |
+| `default` | 5.0 |
+
+## `[windows]`
+
+Lit windows on every building. Not part of the scene cache key, so window edits never force a scene rebuild. Ranges are written `[lo, hi]`; each building picks its own value from every range, so neighboring buildings get different window shapes.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `glow_m` | float | 0.5 | Soft blur around windows, in meters on the wall. Shrinks with distance and is dropped under 2 px |
+| `glow_fade_px` | range | `[4.0, 12.0]` | Glow fades out as windows get taller on screen: full glow below the low end (px), none above the high end. Keeps close-up windows sharp; distant views are unaffected |
+| `extinction_strength` | float | 1.0 | How much distant windows dim through the air. 0 = no fade, 1 = same extinction as lamps |
+| `max_distance_m` | float | 6000.0 | Windows farther than this are not drawn |
+
+### `[windows.styles.<name>]`
+
+One table per window style. A building uses the style whose `base` matches its class and whose `min_height_m` is the highest one at or below its height. Every base needs a style with `min_height_m = 0`. To add a style or a height band, add a table; it shows up in Studio's `Buildings > Windows` menu on its own.
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `base` | str | `"residential"` or `"commercial"` |
+| `min_height_m` | float | Buildings this tall or taller use this style |
+| `floor_height_m` | range | Distance between window rows |
+| `width_m` / `height_m` | range | Window size. Width is capped at the pitch (width near pitch gives continuous ribbons), height at the floor height |
+| `pitch_m` | range | Distance between window centers along a wall |
+| `side_margin_m` / `sill_margin_m` / `roof_margin_m` | range | Blank wall at wall ends, at ground level, and under the roof |
+| `lit_fraction` | float | Fraction of windows lit |
+| `floor_lit_correlation` | float | 0: each window lit on its own. 1: a run of floors is all lit or all dark. The lit share stays `lit_fraction` |
+| `color_temp_k` | range | Every window color (Kelvin) this style can have |
+| `building_color_spread_k` | float | Width of one building's slice of that range |
+| `floor_grouping` | bool | Floors come in runs that share one color (offices). Off: every window picks its own color from the building's slice |
+| `floor_run_floors` | range | Floors per run, drawn per run |
+| `window_color_jitter_k` | float | How far each window strays from its run's color |
+| `saturation` | float | Color saturation of window light |
+| `brightness` | range | Brightness of lit windows; each window picks one |
+
+Shipped styles (lit shares are late-night values):
+
+| | `residential` | `residential_highrise` | `commercial` | `commercial_highrise` |
+| --- | --- | --- | --- | --- |
+| base, from | residential, 0 m | residential, 40 m | commercial, 0 m | commercial, 40 m |
+| window width x height | 0.9-1.4 x 1.1-1.4 | 1.0-2.0 x 1.3-1.8 | 1.2-2.6 x 1.4-2.4 | 1.0-2.8 x 1.6-2.6 |
+| pitch | 3.0-5.0 | 2.0-3.5 | 1.8-3.2 | 1.6-3.4 |
+| lit share | 0.25 | 0.25 | 0.15 | 0.20 |
+| color | 2200-3200 K | 2400-3800 K | 2700-5500 K | 3000-6000 K |
+| floor runs | off | off | 2-6 floors, correlation 0.6 | 3-10 floors, correlation 0.8 |
+
+```toml
+[windows.styles.commercial_midrise]   # a new height band, copied from commercial
+base = "commercial"
+min_height_m = 20.0
+floor_height_m = [3.6, 4.0]
+# ... every other key, as in [windows.styles.commercial]
+```
+
+## `[atmosphere]`
+
+Controls light extinction, the airlight veil, glow halo shape, the horizon glow, and the corner vignette.
+
+**Extinction and haze:**
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `falloff_distance` | float | 8000.0 | Shared extinction distance k. Lights dim by `exp(-d/k)` (to ~37% at k), and the airlight veil grows as `1 - exp(-d/k)`. Lower is hazier. |
+| `haze_enabled` | bool | `true` | Master switch for the airlight veil over distant ground |
+| `haze_color` | str | `"#3A2010"` | Veil color |
+| `haze_alpha` | int | 30 | Veil strength (0–255) |
+| `min_brightness_threshold` | float | 0.05 | Lights dimmer than this after extinction are skipped entirely |
+
+**Ground pools:**
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `illumination_brightness` | int | 60 | Master strength of every ground light pool (0–255 scale, divided by 255) |
+| `illumination_min_radius` | float | 15.0 | Unused. Parsed but nothing reads it. |
+
+**Glow shape:** each halo is `peak × ((1 - tail) × gaussian + tail × 1 / (1 + (d / rc)^n))`, with `rc` half the glow radius.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `glow_max_alpha` | int | 80 | Halo peak brightness (0–255 scale) for every lamp |
+| `glow_falloff_steepness` | float | 1.0 | Gaussian core width multiplier (sigma = glow radius / 2 × this); higher is a wider core |
+| `glow_tail_strength` | float | 0.15 | Share of the halo carried by the wide power-law glare tail instead of the gaussian core (0–1) |
+| `glow_wing_exponent` | float | 2.5 | Tail exponent n; lower reaches farther |
+| `glow_cutoff_mult` | float | 8.0 | Where the tail is cut off, as a multiple of the glow radius |
+| `glow_expansion_enabled` | bool | `false` | Grow halos with distance |
+| `scatter_distance` | float | 10000.0 | Distance (m) at which a halo has doubled in size, when `glow_expansion_enabled` is on |
+
+**Horizon and vignette:**
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
 | `horizon_glow_color` | str | `"#28180A"` | Color of the warm band along the horizon |
 | `horizon_glow_width_px` | int | 120 | Vertical extent of the horizon glow band |
 | `horizon_glow_peak_alpha` | int | 90 | Maximum alpha of the horizon glow |
-| `haze_enabled` | bool | `true` | Master switch for the distant-haze pass |
-| `haze_alpha` | int | 30 | Maximum alpha of the haze tint |
 | `vignette_strength` | float | 0.35 | Corner darkening intensity (0 = none) |
-| `vignette_radius` | float | 0.7 | Inner radius (fraction of screen) where vignette starts |
+| `vignette_radius` | float | 0.7 | Where darkening starts, as a fraction of the half-diagonal |
+
+The old `max_distance` key is gone.
+
+## `[grade]`
+
+Final grade applied once by the compositor (and the GPU composite shader) to the linear light buffer.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `exposure` | float | 0.0 | Exposure in stops, applied as a `2**exposure` multiplier before tone mapping. 0 is neutral. |
+| `tonemap` | str | `"aces"` | `"aces"` rolls bright lights off with the Narkowicz ACES curve. Any other value (the Studio offers `"clip"`) is a hard linear clamp. |
+
+## `[terrain]`
+
+Real ground elevation, for the GPU renderer only (`studio`, `render --gpu`). The CPU renderer, `preview`, and devmode stay flat, and `render` without `--gpu` exits with an error while terrain is on. A place-file section: the camera altitude is framed against the ground.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Off is flat ground at 0 m |
+| `vertical_exaggeration` | float | 1.0 | Multiplies every ground height |
+
+Heights are meters above sea level, the same scale as `camera.altitude_ft` (converted to meters), so turning terrain on raises the ground toward the camera by the local elevation. Re-check your camera altitude: San Bernardino's shipped camera (5186 ft) sits about 4 m below the mountainside under it.
+
+Elevation comes from the public AWS Terrain Tiles (Terrarium PNGs, no API key; USGS 3DEP in the US). The first use downloads 80–90 tiles (7–10 MB) into `<cache>/terrain/` and keeps the resampled grid there too (16 MB), so later loads read the cache. The ground is a 2048 × 2048 grid over a square reaching the camera's far plane on every side (about 59 m between points for a 60 km far plane). Roads, zone colors, and ground pools are painted onto it per pixel, buildings stand on the lowest ground under their footprint, and lights stand on the ground under them. Bridges follow the ground, and tunnels are drawn on the surface.
 
 ## `[stars]`
 
 Optional star field rendered into the sky region of the export. Disabled by default.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `stars_enabled` | bool | `false` | Master switch |
 | `count` | int | 200 | Number of stars |
 | `brightness_min` / `brightness_max` | float | 0.03 / 0.15 | Brightness range (0–1) |
@@ -344,17 +570,17 @@ Optional star field rendered into the sky region of the export. Disabled by defa
 
 Controls the multi-layer Kolmogorov heat shimmer used by [`preview`](commands/preview.md) and [`animate`](commands/animate.md).
 
-This section has its own dedicated tuning guide — see **[`commands/animate.md`](commands/animate.md#tuning-the-look-heat_haze-config-section)** for full discussion of eddy size, wind direction, layer balance, and recipe presets. The raw fields:
+This section has its own dedicated tuning guide. See **[`commands/animate.md`](commands/animate.md#tuning-the-look-heat_haze-config-section)** for full discussion of eddy size, wind direction, layer balance, and recipe presets. The raw fields:
 
 **Top-level scalars:**
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `enabled` | bool | `true` | Master on/off switch. `false` = no distortion at all. |
 | `amplitude_px` | float | `0.5` | **Overall shimmer intensity.** How many pixels the image wavers at the horizon (defined at 1920 px wide; scales automatically at higher resolutions). Turn this up for more dramatic heat, down for subtler shimmer. Values above ~2 start to look like a bad TV signal. |
-| `max_distance_m` | float | `20000.0` | **How far away "full shimmer" is.** Distortion ramps up with distance and saturates at this point. Should match `[atmosphere].max_distance` so the most-distorted ground is also the most haze-faded. |
+| `max_distance_m` | float | `20000.0` | **How far away "full shimmer" is.** Distortion ramps up with distance and saturates at this point. |
 | `distance_exponent` | float | `1.5` | **How quickly shimmer fades toward the camera.** `1.0` = linear falloff (foreground shimmers noticeably). `2.0` = quadratic (only the far distance shimmers; foreground is calm). `0.5` = very gentle falloff (shimmer spreads across the whole frame). |
-| `sky_distance_factor` | float | `0.5` | **How much the sky/stars shimmer relative to the horizon ground.** `0.0` = sky is locked (no shimmer). `1.0` = sky shimmers as hard as the farthest ground. `0.5` means sky gets `0.5^exponent ≈ 35%` of the maximum distortion — visible but quieter than the horizon. |
+| `sky_distance_factor` | float | `0.5` | **How much the sky/stars shimmer relative to the horizon ground.** `0.0` = sky is locked (no shimmer). `1.0` = sky shimmers as hard as the farthest ground. `0.5` means sky gets `0.5^exponent ≈ 35%` of the maximum distortion, visible but quieter than the horizon. |
 | `seed` | int | `42` | Random seed. Change this to get a different shimmer pattern; same value always produces the same result. |
 | `screen_width_px` | int | `2048` | Internal phase-screen width. Larger = longer before the horizontal pattern repeats. Rarely needs changing unless you see a visible horizontal cycle. |
 | `screen_height_px` | int | `4096` | Internal phase-screen height. Larger = longer before the vertical (rising-heat) pattern repeats. Increase if you see a repeating loop in long animations. |
@@ -362,13 +588,16 @@ This section has its own dedicated tuning guide — see **[`commands/animate.md`
 **Per-layer settings** (one or more `[[heat_haze.layers]]` entries):
 
 | Key | Type | Description |
-|---|---|---|
-| `r0` | float | Fried parameter (m) — turbulence strength |
-| `L0` | float | Outer scale (m) — largest eddy size |
+| --- | --- | --- |
+| `L0` | float | Outer scale (m), the largest eddy size |
 | `pixel_scale_m` | float | Phase-plane meters per pixel |
 | `weight` | float | Mix coefficient |
 | `wind_x_pxs` | float | Horizontal advection (px/s); positive = features move LEFT |
 | `wind_y_pxs` | float | Vertical advection (px/s); positive = features move UP |
+
+Default layers (`L0` / `pixel_scale_m` / `weight` / `wind_x_pxs` / `wind_y_pxs`): `2.5 / 0.5 / 0.6 / 4.0 / 35.0`, `1.0 / 0.2 / 0.8 / -3.0 / 70.0`, `0.3 / 0.1 / 1.0 / 8.0 / 120.0`.
+
+There is no `r0` key. Each phase screen is renormalized to a target amplitude, so the Fried parameter cancels out; per-layer strength comes from `weight`.
 
 **Eddy size in pixels = `L0 / pixel_scale_m`**. Keep this well below the image dimensions or the whole frame bulges as one eddy. See [`commands/animate.md`](commands/animate.md) for the full guide.
 
@@ -377,10 +606,23 @@ This section has its own dedicated tuning guide — see **[`commands/animate.md`
 Configuration for the [Devmode tab](commands/devmode.md) (the live lighting/atmosphere tuning view in the [`ui`](commands/ui.md)). These fields set the devmode scene's render resolution and its camera; the production `render`/`preview` commands ignore them.
 
 | Key | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `render_width` | int | 896 | Devmode render width |
 | `render_height` | int | 720 | Devmode render height |
-| `[devmode.camera]` | table | _(see source)_ | ENU-space camera with explicit pos/target/fov fields |
+
+### `[devmode.camera]`
+
+ENU-space camera (meters from the scene origin) for the devmode scene.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `pos_x` / `pos_y` / `pos_z` | float | -500.0 / 0.0 / 800.0 | Camera position |
+| `target_x` / `target_y` / `target_z` | float | 5000.0 / 0.0 / 0.0 | Look-at point |
+| `fov` | float | 60.0 | Field of view in degrees |
+| `near` | float | 100.0 | Near clipping plane in meters |
+| `far` | float | 60000.0 | Far clipping plane in meters |
+
+`tune` and `studio` have no config section of their own. They read and save the sections above (Save goes through the same place/look split).
 
 ---
 
@@ -388,7 +630,7 @@ Configuration for the [Devmode tab](commands/devmode.md) (the live lighting/atmo
 
 ### Minimal override
 
-Only override the camera altitude and bounds — everything else stays at defaults:
+Only override the camera altitude and bounds. Everything else stays at defaults:
 
 ```toml
 [camera]
@@ -399,6 +641,25 @@ north = 34.20
 south = 34.05
 east = -117.20
 west = -117.40
+```
+
+### New city on the shared look
+
+A place file for another city that reuses `looks/night.toml` and overrides one look value:
+
+```toml
+seed = 42
+region_name = "rochester"
+look = "looks/night.toml"
+
+[camera]
+# ...
+
+[bounds]
+# ...
+
+[grade]
+exposure = 0.5
 ```
 
 ### Tune road visibility for export
@@ -425,6 +686,13 @@ road_surface = "#FF00FF"  # magenta
 default_ground = "#222222"
 ```
 
+### Shift the whole city toward LED
+
+```toml
+[lights.streetlights]
+color_temp_shift_k = 1500.0
+```
+
 ### Lock the sky during animation
 
 Stars stay perfectly still while the ground shimmers:
@@ -443,7 +711,6 @@ Doubled amplitude, faster rise:
 amplitude_px = 1.5
 
 [[heat_haze.layers]]
-r0 = 0.10
 L0 = 2.5
 pixel_scale_m = 0.5
 weight = 0.6

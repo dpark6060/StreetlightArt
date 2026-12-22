@@ -8,6 +8,7 @@ import pytest
 
 from streets_at_night.config.layers import PLACE_KEYS, load_layered, split_for_save
 from streets_at_night.config.loader import load_config
+from streets_at_night.config.schema import FloatRange
 from streets_at_night.devmode.config_writer import write_config
 
 
@@ -116,6 +117,19 @@ def test_split_for_save_routes_place_keys_to_place():
     assert set(place) <= PLACE_KEYS
 
 
+def test_split_for_save_terrain_goes_to_place():
+    """Camera altitudes are framed against the ground, so terrain is the city's, not the look's."""
+    # Arrange
+    full = {"camera": {"fov": 60}, "terrain": {"enabled": True}, "grade": {"exposure": 1.0}}
+
+    # Act
+    place, look = split_for_save(full, place_raw={}, look_raw={})
+
+    # Assert
+    assert place["terrain"] == {"enabled": True}
+    assert "terrain" not in look
+
+
 def test_split_for_save_place_override_stays_in_place_and_look_keeps_its_value():
     # Arrange — the city overrides exposure; the shared look says 0.5
     full = {"look": "l.toml", "grade": {"exposure": 2.0, "tonemap": "aces"}}
@@ -160,6 +174,22 @@ def test_write_config_light_edit_goes_to_look_file(layered):
     look = _read(layered.parent / "looks" / "night.toml")
     assert look["lights"]["streetlights"]["color_temp_shift_k"] == 750.0
     assert "lights" not in _read(layered)
+
+
+def test_write_config_window_style_edit_goes_to_look_file_and_reloads(layered):
+    """Window styles are look, shared by every city; ranges must survive the round trip."""
+    # Arrange
+    config = load_config(layered)
+    config.windows.styles["commercial"].width_m = FloatRange(1.1, 2.2)
+
+    # Act
+    write_config(config, layered)
+
+    # Assert
+    look = _read(layered.parent / "looks" / "night.toml")
+    assert look["windows"]["styles"]["commercial"]["width_m"] == [1.1, 2.2]
+    assert "windows" not in _read(layered)
+    assert load_config(layered).windows.styles["commercial"].width_m == FloatRange(1.1, 2.2)
 
 
 def test_write_config_camera_edit_goes_to_place_file(layered):

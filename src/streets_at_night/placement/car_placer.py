@@ -22,6 +22,7 @@ _LANE_OFFSET = 1.5
 # Maps RoadType → (density_min, density_max) field names on CarConfig
 _DENSITY_FIELD_MAP: t.Dict[RoadType, t.Tuple[str, str]] = {
     RoadType.HIGHWAY:     ("density_highway_min",     "density_highway_max"),
+    RoadType.HIGHWAY_RAMP: ("density_ramp_min",       "density_ramp_max"),
     RoadType.MAJOR_ROAD:  ("density_major_min",       "density_major_max"),
     RoadType.COLLECTOR:   ("density_collector_min",   "density_collector_max"),
     RoadType.RESIDENTIAL: ("density_residential_min", "density_residential_max"),
@@ -103,7 +104,7 @@ def _place_cars_on_segment(
     pairs = []
     for point, tangent in zip(sample_points, sample_tangents):
         pair = _create_car_at_point(
-            point, tangent, segment.road_type, car_config, rng, headlight_pool, taillight_pool
+            point, tangent, segment.oneway, car_config, rng, headlight_pool, taillight_pool
         )
         pairs.append(pair)
     return pairs
@@ -129,7 +130,7 @@ def _get_density_range(
 def _create_car_at_point(
     point: np.ndarray,
     tangent: np.ndarray,
-    road_type: RoadType,
+    oneway: bool,
     car_config: CarConfig,
     rng: random.Random,
     headlight_pool: t.Optional[ColorPool] = None,
@@ -138,13 +139,13 @@ def _create_car_at_point(
     """Create a single CarLightPair at a sampled road point.
 
     Offsets the car from the centerline into a lane and assigns a bearing.
-    Highway roads keep all cars on one bearing per lane side. Other roads
-    assign direction randomly 50/50.
+    One-way roads send every car along the geometry direction in either
+    lane. Two-way roads pick a direction 50/50 and drive on the right.
 
     Args:
         point (np.ndarray): 3-element ENU centerline position.
         tangent (np.ndarray): 3-element tangent unit vector at this point.
-        road_type (RoadType): Used to determine highway vs bidirectional logic.
+        oneway (bool): Whether the road is one-way (geometry = travel direction).
         car_config (CarConfig): Passed through to CarLightPair.
         rng (random.Random): RNG for direction and offset decisions.
         headlight_pool (ColorPool, optional): Shared headlight color pool. If
@@ -156,9 +157,7 @@ def _create_car_at_point(
         CarLightPair: Newly created car light pair.
     """
     bearing = _bearing_from_tangent(tangent)
-    lane_sign, travel_bearing = _assign_lane_and_bearing(
-        bearing, road_type, rng
-    )
+    lane_sign, travel_bearing = _assign_lane_and_bearing(bearing, oneway, rng)
     position = _offset_to_lane(point, tangent, lane_sign)
     return CarLightPair(
         position=position,
@@ -187,70 +186,31 @@ def _bearing_from_tangent(tangent: np.ndarray) -> float:
 
 def _assign_lane_and_bearing(
     road_bearing: float,
-    road_type: RoadType,
+    oneway: bool,
     rng: random.Random,
 ) -> t.Tuple[int, float]:
     """Determine lane side and travel bearing for a car.
 
-    Highways use directional lanes: the lane side determines bearing. Other
-    roads randomly choose direction and then pick a matching lane side.
+    One-way roads: every car travels along the geometry direction, in either
+    lane. Two-way roads: direction is 50/50 and the car drives on the right
+    of its direction of travel (right-hand traffic).
 
     Args:
         road_bearing (float): The forward direction of the road in radians.
-        road_type (RoadType): Road classification.
-        rng (random.Random): RNG for random direction selection.
+        oneway (bool): Whether the road is one-way.
+        rng (random.Random): RNG for lane and direction selection.
 
     Returns:
         Tuple[int, float]:
-            - lane_sign: +1 for left lane, -1 for right lane.
+            - lane_sign: +1 for the lane left of the geometry direction,
+              -1 for the lane right of it.
             - travel_bearing: Actual travel direction in radians.
     """
-    if road_type == RoadType.HIGHWAY:
-        return _highway_lane_and_bearing(road_bearing, rng)
-    return _bidirectional_lane_and_bearing(road_bearing, rng)
-
-
-def _highway_lane_and_bearing(
-    road_bearing: float,
-    rng: random.Random,
-) -> t.Tuple[int, float]:
-    """Assign lane and bearing for a highway — same direction per lane side.
-
-    Left lane (+1) travels in the road bearing direction. Right lane (-1)
-    travels in the opposite direction.
-
-    Args:
-        road_bearing (float): Road bearing in radians.
-        rng (random.Random): RNG for lane selection.
-
-    Returns:
-        Tuple[int, float]: (lane_sign, travel_bearing).
-    """
-    lane_sign = rng.choice([1, -1])
-    travel_bearing = road_bearing if lane_sign == 1 else road_bearing + math.pi
-    return lane_sign, travel_bearing
-
-
-def _bidirectional_lane_and_bearing(
-    road_bearing: float,
-    rng: random.Random,
-) -> t.Tuple[int, float]:
-    """Assign lane and bearing for a bidirectional road — 50/50 direction.
-
-    The car's travel direction is chosen randomly, then the lane sign is set
-    to keep cars on the correct side of the road for that direction.
-
-    Args:
-        road_bearing (float): Road bearing in radians.
-        rng (random.Random): RNG for direction selection.
-
-    Returns:
-        Tuple[int, float]: (lane_sign, travel_bearing).
-    """
-    going_forward = rng.random() < 0.5
-    if going_forward:
-        return 1, road_bearing
-    return -1, road_bearing + math.pi
+    if oneway:
+        return rng.choice([1, -1]), road_bearing
+    if rng.random() < 0.5:
+        return -1, road_bearing
+    return 1, road_bearing + math.pi
 
 
 def _offset_to_lane(

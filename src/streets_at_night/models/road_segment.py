@@ -12,6 +12,7 @@ from .streetlight import FixtureProfile
 # Road type → default road width in meters
 _DEFAULT_WIDTHS: t.Dict[RoadType, float] = {
     RoadType.HIGHWAY:     12.0,
+    RoadType.HIGHWAY_RAMP: 7.0,
     RoadType.MAJOR_ROAD:   8.0,
     RoadType.COLLECTOR:    6.0,
     RoadType.RESIDENTIAL:  4.0,
@@ -30,12 +31,19 @@ class RoadSegment:
         geometry: (N, 3) array of (x, y, z) points in local ENU meters.
         road_type: Classification of this road.
         width: Road width in meters.
+        oneway: True for a one-way way (e.g. one carriageway of a divided
+            highway); its geometry points in the direction of travel.
+        road_key: Identity of the road this segment belongs to (OSM ``ref``,
+            else ``name``); None when the way has neither. Segments sharing a
+            key and road type share one fixture profile.
         fixture_profile: Lighting character for this segment. None means no streetlights.
     """
 
     geometry: np.ndarray
     road_type: RoadType
     width: float
+    oneway: bool = False
+    road_key: t.Optional[str] = None
     fixture_profile: t.Optional[FixtureProfile] = field(default=None, compare=False)
 
 

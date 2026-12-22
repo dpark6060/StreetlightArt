@@ -20,8 +20,9 @@ def test_build_light_catalog_streetlight_pools_one_kind_per_profile(config):
     catalog = build_light_catalog(config)
     labels = [k.label for k in catalog]
 
-    # Assert — default pools: highway 2, major_road 3, collector 3,
-    # residential 4 (first entry is no-lights), service 2 (first is no-lights).
+    # Assert — default pools: highway 2, highway_ramp 1, major_road 3,
+    # collector 3, residential 4 (first entry is no-lights), service 2 (first
+    # is no-lights).
     assert "Streetlight: Highway (pool 0)" in labels
     assert "Streetlight: Highway (pool 1)" in labels
     assert "Streetlight: Major Road (pool 2)" in labels
@@ -29,7 +30,8 @@ def test_build_light_catalog_streetlight_pools_one_kind_per_profile(config):
     assert "Streetlight: Residential (pool 3)" in labels
     assert "Streetlight: Service (pool 1)" in labels
     street = [label for label in labels if label.startswith("Streetlight:") and "Global" not in label]
-    assert len(street) == 14
+    assert "Streetlight: Highway Ramp (pool 0)" in labels
+    assert len(street) == 15
 
 
 def test_build_light_catalog_streetlight_target_is_fixture_profile(config):
@@ -88,28 +90,6 @@ def test_build_light_catalog_includes_illumination_kind(config):
     # Assert
     assert by_label["Illumination: Ground Pools"].target is config.lights.illumination
     assert by_label["Illumination: Ground Pools"].field_prefix is None
-
-
-def test_build_light_catalog_buildings_windows_kind_present(config):
-    # Act
-    catalog = build_light_catalog(config)
-    by_label = {k.label: k for k in catalog}
-
-    # Assert — the window section targets the buildings config, scoped to window_ fields.
-    windows = by_label["Buildings: Windows"]
-    assert windows.target is config.buildings
-    assert windows.field_prefix == "window_"
-
-
-def test_build_light_catalog_omits_buildings_windows_when_unconfigured(config):
-    # Arrange — an older config with no [buildings] section.
-    config.buildings = None
-
-    # Act
-    labels = [k.label for k in build_light_catalog(config)]
-
-    # Assert
-    assert "Buildings: Windows" not in labels
 
 
 def test_build_light_catalog_includes_grade_kind(config):

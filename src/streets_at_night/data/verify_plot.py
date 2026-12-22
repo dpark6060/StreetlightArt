@@ -15,6 +15,7 @@ from .zone_builder import _TAG_TO_ZONE_TYPE
 
 _ROAD_COLORS: t.Dict[RoadType, str] = {
     RoadType.HIGHWAY: "#FF6B6B",
+    RoadType.HIGHWAY_RAMP: "#FF9B9B",
     RoadType.MAJOR_ROAD: "#FFA500",
     RoadType.COLLECTOR: "#FFD700",
     RoadType.RESIDENTIAL: "#90EE90",
@@ -24,6 +25,7 @@ _ROAD_COLORS: t.Dict[RoadType, str] = {
 
 _ROAD_LINEWIDTHS: t.Dict[RoadType, float] = {
     RoadType.HIGHWAY: 2.0,
+    RoadType.HIGHWAY_RAMP: 1.2,
     RoadType.MAJOR_ROAD: 1.5,
     RoadType.COLLECTOR: 1.0,
     RoadType.RESIDENTIAL: 0.6,
@@ -56,6 +58,7 @@ _ROAD_PLOT_ORDER: t.List[RoadType] = [
     RoadType.RESIDENTIAL,
     RoadType.COLLECTOR,
     RoadType.MAJOR_ROAD,
+    RoadType.HIGHWAY_RAMP,
     RoadType.HIGHWAY,
 ]
 

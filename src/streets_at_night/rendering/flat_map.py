@@ -28,6 +28,7 @@ _BACKGROUND_COLOR: t.Tuple[int, int, int] = (10, 12, 18)
 # Widths in meters; these are scaled down by resolution at draw time.
 _FLAT_MAP_ROAD_STYLE: t.Dict[RoadType, t.Tuple[t.Tuple[int, int, int], float]] = {
     RoadType.HIGHWAY:      ((255, 215,   0), 12.0),
+    RoadType.HIGHWAY_RAMP: ((255, 215,   0),  7.0),
     RoadType.MAJOR_ROAD:   ((255, 107,  53),  8.0),
     RoadType.COLLECTOR:    ((255, 255, 255),  6.0),
     RoadType.RESIDENTIAL:  ((136, 136, 136),  4.0),

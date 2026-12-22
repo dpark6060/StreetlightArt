@@ -48,25 +48,9 @@ def building_config() -> BuildingConfig:
         floor_height_m=3.2,
         height_jitter=0.0,
         building_max_distance_m=12000.0,
-        window_max_distance_m=6000.0,
         wall_color="#0B0A09",
         roof_color="#080807",
         face_shade_strength=0.2,
-        window_lit_fraction=0.12,
-        window_lit_fraction_residential=0.4,
-        window_width_m=1.4,
-        window_height_m=1.1,
-        window_pitch_m=2.4,
-        window_side_margin_m=0.8,
-        window_sill_margin_m=0.9,
-        window_roof_margin_m=0.6,
-        window_color_temp_min_k=1900.0,
-        window_color_temp_max_k=5500.0,
-        window_saturation=0.85,
-        window_brightness_min=0.15,
-        window_brightness_max=0.5,
-        window_glow_px=0.0,
-        window_extinction_strength=1.0,
         height_defaults={"house": 4.5, "retail": 6.5, "default": 5.0},
     )
 
@@ -329,6 +313,7 @@ def test_build_house_buildings_skips_house_overlapping_osm_building(
         height=6.5,
         building_kind="retail",
         window_seed=1,
+        zone_class="commercial",
     )
     overlapping_house = House(footprint=box(5, 5, 10, 10), config=house_config, rng=rng)
     zone = ResidentialZone(boundary=box(-100, -100, 300, 300), houses=[overlapping_house])
@@ -346,6 +331,7 @@ def test_build_house_buildings_includes_house_without_osm_overlap(
         height=6.5,
         building_kind="retail",
         window_seed=1,
+        zone_class="commercial",
     )
     distant_house = House(footprint=box(100, 100, 110, 110), config=house_config, rng=rng)
     zone = ResidentialZone(boundary=box(-100, -100, 300, 300), houses=[distant_house])
@@ -354,7 +340,80 @@ def test_build_house_buildings_includes_house_without_osm_overlap(
 
     assert len(result) == 1
     assert result[0].building_kind == "house"
+    assert result[0].zone_class == "residential"
     assert result[0].height == pytest.approx(building_config.height_defaults["house"])
+
+
+# ---------------------------------------------------------------------------
+# Zone class
+# ---------------------------------------------------------------------------
+
+
+def _get_enu_box(transformer, polygon):
+    """ENU-meter box around a WGS84 polygon, as a residential zone boundary.
+
+    Args:
+        transformer: CoordinateTransformer.
+        polygon: WGS84 polygon.
+
+    Returns:
+        Polygon: Box in ENU meters padded by 50 m.
+    """
+    min_lon, min_lat, max_lon, max_lat = polygon.bounds
+    x0, y0 = transformer.wgs84_to_enu(min_lat, min_lon)[:2]
+    x1, y1 = transformer.wgs84_to_enu(max_lat, max_lon)[:2]
+    return box(x0 - 50, y0 - 50, x1 + 50, y1 + 50)
+
+
+@pytest.mark.parametrize(
+    "tag,expected",
+    [("apartments", "residential"), ("house", "residential"), ("office", "commercial"),
+     ("retail", "commercial"), ("yes", "commercial")],
+)
+def test_build_buildings_zone_class_from_kind_outside_zones(
+    transformer, building_config, rng, tag, expected
+):
+    """A specific OSM kind decides the class; an untyped one outside zones is commercial."""
+    # Arrange
+    gdf = _make_buildings_gdf(box(-117.301, 34.101, -117.300, 34.102), building_tag=tag)
+
+    # Act
+    buildings = build_buildings(gdf, [], transformer, building_config, rng)
+
+    # Assert
+    assert buildings[0].zone_class == expected
+
+
+def test_build_buildings_untyped_building_in_residential_zone_is_residential(
+    transformer, building_config, rng
+):
+    """Most OSM buildings are tagged only 'yes'; the land use they sit in classes them."""
+    # Arrange
+    polygon = box(-117.301, 34.101, -117.300, 34.102)
+    gdf = _make_buildings_gdf(polygon, building_tag="yes")
+    zone = ResidentialZone(boundary=_get_enu_box(transformer, polygon), houses=[])
+
+    # Act
+    buildings = build_buildings(gdf, [zone], transformer, building_config, rng)
+
+    # Assert
+    assert buildings[0].zone_class == "residential"
+
+
+def test_build_buildings_commercial_kind_in_residential_zone_stays_commercial(
+    transformer, building_config, rng
+):
+    """A tagged shop inside a neighborhood keeps its commercial windows."""
+    # Arrange
+    polygon = box(-117.301, 34.101, -117.300, 34.102)
+    gdf = _make_buildings_gdf(polygon, building_tag="retail")
+    zone = ResidentialZone(boundary=_get_enu_box(transformer, polygon), houses=[])
+
+    # Act
+    buildings = build_buildings(gdf, [zone], transformer, building_config, rng)
+
+    # Assert
+    assert buildings[0].zone_class == "commercial"
 
 
 # ---------------------------------------------------------------------------

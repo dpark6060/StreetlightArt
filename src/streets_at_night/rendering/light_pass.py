@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..camera.camera import Camera
-from ..camera.projection import project_points
+from ..camera.projection import project_points, project_points_full
 from .backend import RenderBackend
 from .color_space import srgb255_to_linear
 from .render_utils import apply_brightness_falloff, compute_focal_length, extract_positions
@@ -17,7 +17,7 @@ if t.TYPE_CHECKING:
 
 
 # Minimum glow radius in screen pixels before we skip drawing the halo
-_MIN_GLOW_RADIUS_PX: float = 2.0
+MIN_GLOW_RADIUS_PX: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,46 @@ class LightSprite:
     core_brightness: float
     glow_radius_px: float
     glow_peak: float
+
+
+def sprite_extent_px(sprite: LightSprite, cutoff_mult: float, width: int, height: int) -> float:
+    """Half-size in pixels of the square a light's core and glow paint into.
+
+    Matches the margins _accumulate_core and _accumulate_glow use, including
+    the glow cap at half the larger frame dimension.
+
+    Args:
+        sprite (LightSprite): The light's sprite parameters.
+        cutoff_mult (float): Glow tail extent as a multiple of the glow radius.
+        width (int): Frame width in pixels.
+        height (int): Frame height in pixels.
+
+    Returns:
+        float: Half-size of the painted square in pixels.
+    """
+    extent = float(int(sprite.core_radius_px) + 2)
+    if sprite.glow_radius_px > 0.0:
+        glow = min(int(sprite.glow_radius_px * cutoff_mult) + 2, max(width, height) // 2)
+        extent = max(extent, float(glow))
+    return extent
+
+
+def _square_overlaps_frame(
+    center: t.Tuple[float, float], extent: float, width: int, height: int
+) -> bool:
+    """True if the square center +/- extent overlaps the frame at all.
+
+    Args:
+        center (tuple[float, float]): Screen-space center in pixels.
+        extent (float): Half-size of the square in pixels.
+        width (int): Frame width in pixels.
+        height (int): Frame height in pixels.
+
+    Returns:
+        bool: Whether any part of the square is inside the frame.
+    """
+    cx, cy = center
+    return -extent < cx < width + extent and -extent < cy < height + extent
 
 
 def compute_light_sprite(
@@ -68,7 +108,7 @@ def compute_light_sprite(
     glow_radius_px = _glow_radius_px(
         _resolve_glow_radius(light, distance, atmos), distance, focal_length
     )
-    if glow_radius_px < _MIN_GLOW_RADIUS_PX:
+    if glow_radius_px < MIN_GLOW_RADIUS_PX:
         glow_radius_px = 0.0
     return LightSprite(
         linear_color=srgb255_to_linear(light.color),
@@ -166,7 +206,10 @@ def render_lights_export(
     width, height = backend.get_surface_size()
 
     positions = extract_positions(scene.lights)
-    screen_coords, valid_mask = project_points(
+    # Visibility is decided per sprite below (does its glow reach the frame?),
+    # not by whether the light's center point is on screen: a light just
+    # past the frame edge still spills its glow into the picture.
+    screen_coords, in_front_mask, _ = project_points_full(
         positions, view_matrix, proj_matrix, (width, height)
     )
 
@@ -176,7 +219,7 @@ def render_lights_export(
 
     distances = _compute_light_distances(positions, camera.position)
     eff_brightness = _compute_effective_brightness(scene.lights, distances, atmos.falloff_distance)
-    visible_indices = _get_visible_indices(valid_mask, eff_brightness, atmos.min_brightness_threshold)
+    visible_indices = _get_visible_indices(in_front_mask, eff_brightness, atmos.min_brightness_threshold)
 
     drawn = 0
     for i in visible_indices:
@@ -187,6 +230,9 @@ def render_lights_export(
         sprite = compute_light_sprite(
             light, float(distances[i]), float(eff_brightness[i]), focal_length, atmos
         )
+        extent = sprite_extent_px(sprite, atmos.glow_cutoff_mult, width, height)
+        if not _square_overlaps_frame(center, extent, width, height):
+            continue
 
         _accumulate_core(
             light_buffer, center[0], center[1], sprite.core_radius_px,
@@ -262,7 +308,7 @@ def _get_visible_indices(
     no far-to-near sort is needed.
 
     Args:
-        valid_mask (np.ndarray): Boolean mask from project_points.
+        valid_mask (np.ndarray): Boolean mask of lights in front of the camera.
         eff_brightness (np.ndarray): Per-light brightness after atmospheric falloff.
         min_brightness_threshold (float): Minimum effective brightness required to draw.
 

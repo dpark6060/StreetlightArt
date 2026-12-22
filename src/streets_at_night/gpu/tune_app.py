@@ -19,7 +19,9 @@ from ..devmode.light_catalog import LightKind, build_light_catalog
 from .field_editor import FieldEditor
 from .orbit_camera import OrbitCamera
 from .renderer import get_device
+from .tuning_scene import get_shop_window_style
 from .tuning_view import TuningView
+from .ui.inspector import draw_inspector
 
 _WINDOW_SIZE: t.Tuple[int, int] = (1600, 900)
 _PANEL_WIDTH: float = 430.0
@@ -29,9 +31,7 @@ _PANEL_WIDTH: float = 430.0
 _ROAD_PREFIXES: t.Tuple[str, ...] = (
     "Streetlight:", "Commercial: Parking", "Cars: Headlights", "Cars: Taillights",
 )
-_BUILDING_LABELS: t.Tuple[str, ...] = (
-    "Buildings: Windows", "Commercial: Signs", "Commercial: Storefronts",
-)
+_BUILDING_LABELS: t.Tuple[str, ...] = ("Commercial: Signs", "Commercial: Storefronts")
 _SCENE_LABELS: t.Tuple[str, ...] = ("Illumination: Ground Pools", "Grade")
 
 
@@ -131,7 +131,7 @@ class TuneApp:
                 changed |= self._draw_road_tab()
                 imgui.end_tab_item()
             if imgui.begin_tab_item("Building")[0]:
-                changed |= self._draw_kind_picker(self._building_kinds, "building")
+                changed |= self._draw_building_tab()
                 imgui.end_tab_item()
             if imgui.begin_tab_item("Scene")[0]:
                 changed |= self._draw_scene_tab()
@@ -159,6 +159,25 @@ class TuneApp:
             self._view.pole_fixture = kind.target
             changed = True
         return changed
+
+    def _draw_building_tab(self) -> bool:
+        """Window settings (all buildings, then the shop's style), then building lights.
+
+        Returns:
+            bool: True if anything changed.
+        """
+        windows = self._config.windows
+        default_open = imgui.TreeNodeFlags_.default_open
+        edits: t.List[str] = []
+        if imgui.collapsing_header("Windows: all buildings", default_open):
+            edits += draw_inspector(windows, "windows")
+        shop_style = get_shop_window_style(windows)
+        shop_header = f"Windows: {shop_style} style (the shop)"
+        if imgui.collapsing_header(shop_header, default_open):
+            edits += draw_inspector(windows.styles[shop_style], "windows.shop")
+        imgui.separator()
+        changed = self._draw_kind_picker(self._building_kinds, "building")
+        return changed or bool(edits)
 
     def _draw_kind_picker(self, kinds: t.List[LightKind], which: str) -> bool:
         """A combo to pick a kind, then its field editor.

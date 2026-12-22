@@ -4,21 +4,24 @@ This defines the configurable object hierarchy for the project. All objects pull
 parameter ranges and color pools on instantiation, making the scene highly tunable without
 code changes.
 
-See `.claude/work/architecture-plan.md` for the full module map and data flow.
+See `.claude/work/architecture-plan.md` for the original module map, and `CLAUDE.md` for the
+current structure and data flow.
 
 ## Shared Utilities
 
 ### ColorPool
-Weighted random color selection, reused across all light-bearing objects.
-Accepts a seeded RNG for reproducibility.
-```
+
+Weighted random color selection, reused across all palette-picked lights (cars, signs,
+parking, storefronts) and house exterior colors. Accepts a seeded RNG for reproducibility.
+
+```text
 ColorPool
-    colors: list[tuple[str, float]]   # (hex_color, weight)
-    rng: Random                        # seeded RNG instance
-    pick() -> tuple[int, int, int]     # Returns random RGB, weighted by probability
+    __init__(colors: list[tuple[str, float]], rng: Random)   # (hex_color, weight) pairs
+    pick() -> tuple[int, int, int]                           # weighted random RGB
 ```
 
 Example usage:
+
 ```python
 sodium_pool = ColorPool([
     ("#FFA040", 0.70),  # sodium orange
@@ -28,7 +31,12 @@ sodium_pool = ColorPool([
 color = sodium_pool.pick()
 ```
 
+Streetlights do not use a ColorPool. Their color comes from a blackbody temperature
+(`color_temp_k` plus the city-wide `color_temp_shift_k`) and a `saturation`, converted with
+`kelvin_to_rgb`.
+
 ### Numeric ranges
+
 No shared abstraction — numeric ranges are sampled directly at the call site with
 `rng.uniform(min_val, max_val)` using a seeded RNG for reproducibility.
 
@@ -37,209 +45,230 @@ No shared abstraction — numeric ranges are sampled directly at the call site w
 ## Light Hierarchy
 
 ### LightSource (base)
-The renderer interacts with this interface. Everything that emits light is a LightSource.
-```
+
+The renderer interacts with this interface. Everything that emits light is reduced to a
+LightSource before rendering. It is a plain dataclass, not a base class: streetlights,
+cars, and commercial lights are built by factory functions, not subclasses.
+
+```text
 LightSource
-    position: tuple[float, float]    # (x, y) in local meters
-    color: tuple[int, int, int]      # RGB
-    brightness: float                # 0.0 - 1.0
-    size: float                      # apparent base size in meters
-    glow_radius: float               # how far the glow extends
-    illumination_radius: float       # how far it lights the ground
-    illumination_intensity: float    # how strongly it lights the ground
+    position: np.ndarray             # (x, y, z) in local ENU meters; z is pole/mount height
+    color: tuple[int, int, int]      # sRGB 0-255
+    brightness: float                # relative intensity, 1.0 = "normal", can exceed 1
+    size: float                      # core disc radius in meters
+    glow_radius: float               # glow halo radius in meters
+    illumination_intensity: float    # ground-pool strength, 0-1
+    illumination: IlluminationModel  # ground-pool shape, or None for no pool
+    emits_core: bool = True          # False = ground pool only, no core dot or glow
+    tag: LightTag | None             # provenance, see below
+```
+
+### Illumination models
+
+A light describes its ground pool with exactly one of these (`models/illumination.py`), or
+`None` for lights that cast no pool (headlight point lights, window emitters).
+
+```text
+BeamIllumination                  # physical pole light: streetlights, parking lots
+    beam_angle_deg: float         # housing cutoff; pool radius = z * tan(beam / 2)
+    bulb_fraction: float = 1.0    # bulb-visible zone as a fraction of the radius
+    reflector_falloff: float = 1.0  # fade exponent for the reflector band past the bulb zone
+
+ConeIllumination                  # authored round pool: taillights, signs, storefronts
+    radius: float                 # meters
+    falloff: float                # power-law fade exponent
+    inner_fraction: float         # flat full-strength fraction of the radius
+
+DirectionalConeIllumination       # forward wedge: one per car, the headlight cone
+    direction: tuple[float, float]  # unit (east, north) heading
+    length: float                 # reach in meters
+    beam_angle_deg: float         # horizontal spread
+    falloff: float
+    inner_fraction: float
+```
+
+A BeamIllumination pool follows inverse-square + cosine incidence and its peak is scaled by
+`(13.5 m / z)²`, so a shorter pole gives a smaller, brighter pool with the same total light.
+
+### LightTag
+
+Frozen provenance record so a light's config can be re-applied without re-placing it. The
+GPU `LightTable` (`gpu/light_table.py`) reads it to re-evaluate every light from an edited
+config in about 40 ms.
+
+```text
+LightTag
+    kind: str        # "streetlight", "parking", "sign", "storefront" (car lights are untagged)
+    group: str = ""  # streetlight pool group: the StreetLightConfig attribute, e.g. "highway_ramp"
+    pool: int = -1   # index into that group's pool-entry list
 ```
 
 ### FixtureProfile
-Streetlights are consistent **per road segment** — a given street has all the same fixture
-type at the same spacing. Variation happens *between* streets, not within them.
 
-A FixtureProfile is assigned once per RoadSegment and defines the lighting character of
-that entire road.
+Streetlights are consistent **per road** — a given street has the same fixture type at the
+same spacing along its whole length. Variation happens *between* streets, not within them.
 
-```
+A FixtureProfile is the sampled, concrete version of one pool entry's
+`FixtureProfileConfig` (`height`, `brightness`, and `spacing` drawn from their min/max
+ranges, color resolved from temperature + saturation).
+
+```text
 FixtureProfile
-    fixture_color: tuple[int, int, int]  # single color — all lights on this road match
-    height: float                         # pole height
+    fixture_color: tuple[int, int, int]  # all lights on this road match
+    height: float                         # pole height (m)
     brightness: float
     glow_radius: float
-    illumination_radius: float
+    beam_angle_deg: float
     illumination_intensity: float
     spacing: float                        # meters between lights
     side: str                             # "both", "one", "alternating"
+    bulb_fraction: float = 1.0
+    reflector_falloff: float = 1.0
+    pool_index: int = -1                  # pool entry it was sampled from
 ```
 
-Each road type has a **FixturePool** — a weighted list of possible FixtureProfiles that
-get assigned per-segment. This is where the variety comes from.
+### FixturePool
 
-#### Highway FixturePool
-Highways are uniform — all segments get the same type (city/state standards):
-- 90% high-pressure sodium: color=#FFA040, height=12-15m, spacing=40-60m, both sides
-- 10% LED retrofit: color=#E0E8FF, same height/spacing
+Each road type has a **FixturePool**: a weighted list of `FixtureProfileConfig` entries,
+where an entry with no profile means "no lights". `pick()` chooses an entry by weight and
+samples a fresh FixtureProfile from it (or returns `None`).
 
-#### Major Road FixturePool
-Some variety between streets:
-- 55% sodium: color=#FFA040, height=8-10m, spacing=35-50m, both sides
-- 35% LED white: color=#E0E8FF, same height/spacing
-- 10% warm LED: color=#FFE080, same height/spacing
+Pools are configured per road type under `[lights.streetlights]`: `highway`,
+`highway_ramp`, `major_road`, `collector`, `residential`, `service`. `MINOR` roads use the
+residential pool. Default weights live in `config/defaults.py`; the shipped look
+(`looks/night.toml`) overrides them. The character of the defaults:
 
-#### Collector Road FixturePool
-- 40% sodium: color=#FFA040, height=7-9m, spacing=45-65m, alternating sides
-- 40% LED white: color=#E0E8FF, same
-- 20% warm yellow: color=#FFE080, same
+- **Highway** — always lit, mostly sodium with a small LED share, tall poles (12–15 m).
+- **Highway ramp** (`motorway_link` / `trunk_link`) — sodium, shorter (10–12 m), sparser,
+  and dimmer than the mainline so interchanges read as secondary.
+- **Major road** — always lit, mix of sodium, LED white, and warm LED.
+- **Collector** — sodium / LED white / warm yellow, alternating sides.
+- **Residential** — the most variety, including a "no lights" share and a short decorative
+  pool.
+- **Service** — mostly unlit.
 
-#### Residential FixturePool
-Most variety here — some streets have no lights at all:
-- 25% no lights at all (common in suburban residential)
-- 30% warm yellow: color=#FFE080, height=5-7m, spacing=80-120m, one side
-- 25% LED white: color=#E0E8FF, same height/spacing
-- 15% sodium: color=#FFA040, same height/spacing
-- 5% decorative warm: color=#FFCC80, shorter poles (4-5m), spacing=60-80m, both sides
+**Key point**: the fixture is picked ONCE per road and applied to ALL lights on it.
+Segments that share a road type and a `road_key` (the OSM `ref` route number, else the
+street `name`) share one pick, so both carriageways of a named highway and every segment
+of one street match. Segments with no key pick their own profile. Individual lights do
+NOT roll their own color. One street is all sodium orange, the next is all LED white, and
+a third has no lights. That's how real cities look.
 
-#### Service Road FixturePool
-- 70% no lights
-- 20% LED white: short poles, wide spacing
-- 10% sodium: same
+### StreetLight (factory)
 
-**Key point**: the fixture color is picked ONCE per road segment and applied to ALL lights
-on that segment. Individual lights do NOT roll from a color pool — they inherit the
-segment's fixture profile. This means one street is all sodium orange, the next is all
-LED white, and a third has no lights. That's how real cities look.
+`StreetLight.create_from_profile(profile, position, road_type)` turns a FixtureProfile plus a
+pole position into a LightSource with a `BeamIllumination` pool and a `streetlight`
+LightTag. There are no per-road-type subclasses; road-type behavior lives in the pool
+config and the placer.
 
-### StreetLight(LightSource) — instantiated from FixtureProfile
-```
-StreetLight(LightSource)
-    road_type: RoadType
-    fixture_profile: FixtureProfile      # inherited from the parent road segment
-```
+Placement rules (`placement/streetlight_placer.py`):
 
-All StreetLight fields (color, height, brightness, glow, illumination) come directly from
-the FixtureProfile. No per-light randomization of color.
-
-Subclasses still exist for road-type-specific behavior (placement logic, default pool):
-
-#### HighwayLight(StreetLight)
-- Tall poles, bright, consistent per-segment
-- Always has lights (0% "no lights" probability)
-
-#### MajorRoadLight(StreetLight)
-- Medium poles
-- Always has lights
-
-#### CollectorLight(StreetLight)
-- Between major and residential
-
-#### ResidentialLight(StreetLight)
-- Shorter poles, dimmer
-- 25% chance the segment has no lights at all
+- Lights are placed every `spacing` meters along the road edge(s) per the profile's `side`
+  rule.
+- One-way highway carriageways and one-way ramps are lit on their right-hand (outer) edge
+  only.
+- After placement, near-duplicate poles are dropped: a light closer than 0.6 × the wider
+  road's width to an already-kept light is removed, with bigger road classes kept first
+  (overlapping ways, ramps merging, way breaks). The two edges of one road never dedupe
+  each other.
 
 ---
 
-### CarLightPair (always two lights)
-A car is always a pair of lights. Never a single light.
+### CarLightPair (two point lights plus a headlight cone)
+
+A car is always two point lights, never one, plus one illumination-only light that carries
+its headlight ground cone.
 
 **Important**: Cars store their absolute travel direction, NOT camera-relative facing.
-Headlight vs taillight is resolved at **render time** by comparing travel_bearing to the
-camera look direction. This keeps car placement valid when the camera moves in the preview.
+Headlight vs taillight is resolved at **render time** by comparing the travel bearing to
+the camera look direction. This keeps car placement valid when the camera moves.
 
-```
+```text
 CarLightPair
-    position: tuple[float, float]    # center of the car on the road
-    travel_bearing: float            # absolute direction of travel (radians)
-    separation: float                # distance between the two lights (~1.8-2.2m)
-    speed_class: str                 # "stopped", "slow", "normal", "fast"
-
-    lights: tuple[LightSource, LightSource]  # the two individual lights, generated on init
+    __init__(position, travel_bearing, config: CarConfig, rng,
+             headlight_pool=None, taillight_pool=None)
+    travel_bearing: float            # radians, 0 = East, pi/2 = North
+    resolve_facing(camera_forward)   # set point lights to headlight or taillight look
+    get_lights() -> list[LightSource]  # always three: two point lights + the cone carrier
+    headlight_color / headlight_brightness / taillight_color / taillight_brightness
 ```
 
 On init:
-- Pair separation randomized via `rng.uniform(1.6, 2.4)`
-- Two lights offset perpendicular to travel_bearing by ±(separation/2)
-- Lights created with placeholder color (white) — actual color set by resolve_facing()
 
-At render time:
-- `resolve_facing(camera_forward)` — computes dot product of travel_bearing vs camera
-  look direction. If car is moving toward camera → headlights; away → taillights.
-  Sets appropriate colors from the headlight or taillight ColorPool.
-- Headlight pool: 50% bright white, 30% warm white, 15% slight yellow, 5% blue-white (HID)
-- Taillight pool: 60% red, 25% dark red, 15% red-orange
-- Headlights: brightness 0.7-0.9, glow_radius 8m, forward illumination cone 15m ahead
-- Taillights: brightness 0.3-0.5, glow_radius 3m, minimal illumination
+- Headlight and taillight color and brightness are sampled once per car (pools and ranges
+  from `[lights.cars]`), so a car keeps its colors as it turns toward or away from the
+  camera.
+- Pair separation is drawn from `separation_min`–`separation_max`; the two point lights sit
+  ±separation/2 perpendicular to the travel bearing.
+- The cone carrier sits at the car center with `emits_core=False` and a
+  `DirectionalConeIllumination` along the travel bearing (`headlight_beam_length`,
+  `headlight_beam_angle_deg`).
+
+At render time, `resolve_facing(camera_forward)`:
+
+- Travel opposing the camera forward → headlights: point lights take the headlight color,
+  brightness, and glow, with no ground pool of their own.
+- Otherwise → taillights: taillight color, brightness, glow, and a small
+  `ConeIllumination` pool.
+- The headlight cone is refreshed either way. It is a world-space fact, so a car driving
+  away still lights the road ahead of it.
+
+Placement (`placement/car_placer.py`): cars are spaced by the per-road-type density range
+(`density_<type>_min/max`, including `density_ramp_*`). On a one-way road every car travels
+along the geometry direction. On a two-way road direction is 50/50 and the car drives on
+the right of its direction of travel.
 
 ---
 
 ### House
-A house is a lot with a footprint and 0-N light sources.
-```
+
+A house is a footprint plus two dim colors for the ground render. It does not emit light.
+
+```text
 House
-    footprint: Polygon               # from OSM or generated via zone subdivision
-    base_color: tuple[int, int, int] # the house's exterior color (dim, for ground rendering)
-    num_lights: int                  # 0-5, randomly chosen with weighted distribution
-    yard_color: tuple[int, int, int] # dark green-ish, slight variation per house
+    __init__(footprint: Polygon, config: HouseConfig, rng, color_pool=None)
+    footprint: Polygon                # OSM footprint or a generated lot
+    base_color: tuple[int, int, int]  # exterior color from the house exterior pool
+    yard_color: tuple[int, int, int]  # yard base color plus random per-house variation
 ```
 
-On init:
-- `num_lights` drawn from weighted distribution:
-  - 0 lights (dark house): 35%
-  - 1 light: 25%
-  - 2 lights: 20%
-  - 3 lights: 12%
-  - 4 lights: 6%
-  - 5 lights: 2%
-- `base_color` drawn from house exterior pool:
-  - Dark beige, dark tan, dark brown, dark grey, dark terracotta (all very muted at night)
-- Light positions computed relative to footprint edges/corners
-- `yard_color` is a slight random variation of dark green
+Houses are lit through `Building` volumes and their windows, not through point lights.
 
-Key method:
-- `get_lights()` — returns list of HouseLight instances (called by house_light_placer)
+### Building
 
-#### HouseLight(LightSource)
+An extruded footprint that the building pass renders as walls, a roof, and lit windows.
+Buildings come from OSM footprints plus generated residential house lots
+(`placement/building_builder.py`).
+
+```text
+Building
+    footprint: np.ndarray   # (N, 2) ENU ring, CCW, no closing vertex
+    height: float           # from OSM height / levels tags, else a per-kind default
+    building_kind: str      # raw OSM building tag ("house", "retail", ...)
+    window_seed: int        # reproducible window layout
+    zone_class: str         # "residential" or "commercial" (OSM tag, else zone)
+    centroid: np.ndarray    # precomputed for distance culling
 ```
-HouseLight(LightSource)
-    light_type: str                  # "window", "porch", "interior"
-    color_pool: ColorPool
-```
-- Window: warm yellow, warm white
-- Porch: warm white, amber (brighter than window, smaller)
-- Interior (TV glow): cool blue-white, slightly flickery appearance
-- Color pool: 45% warm yellow, 25% warm white, 15% amber, 15% TV blue
+
+No per-window objects are stored. The `[windows]` config is evaluated into a `WindowTable`
+(`rendering/window_table.py`): each building's style (by `zone_class` and height), its
+picked window size, spacing and color slice, and each floor's color and lit probability.
+Both renderers read the table and draw only the per-window choices (lit, color jitter,
+brightness) from a shared hash of (`window_seed`, wall, row, column).
 
 ---
 
-### CommercialLight (base for business-area lights)
+### Commercial lights (factories)
 
-#### SignLight(CommercialLight, LightSource)
-```
-SignLight
-    sign_size: tuple[float, float]   # width, height in meters
-    color_pool: ColorPool            # neon variety
-    flicker: bool                    # some signs flicker
-```
-- Bright, varied colors
-- Color pool: warm white 35%, red 12%, blue 12%, green 10%, yellow 10%, purple 8%, orange 8%, pink 5%
-- Size: `rng.uniform(1.0, 6.0)` width, proportional height
-- Positioned along road-facing building edges in commercial zones
-- Large illumination radius (signs cast a lot of ambient light)
+Commercial lights are plain LightSources built by factory functions in
+`models/commercial.py`, all reading `CommercialLightConfig` (`[lights.commercial]`) and each
+tagged with its kind. `placement/commercial_placer.py` positions them in commercial zones.
 
-#### ParkingLotLight(CommercialLight, LightSource)
-```
-ParkingLotLight
-    pole_height: float
-    grid_spacing: tuple[float, float]  # (x_spacing, y_spacing)
-```
-- Evenly spaced in a grid (not random)
-- Color: almost always LED white or sodium
-- Bright, large illumination radius (parking lots are well-lit)
-- Grid spacing: 20-30m typically
-
-#### StorefrontLight(CommercialLight, LightSource)
-```
-StorefrontLight
-    color_pool: ColorPool
-```
-- Warm white or yellow, positioned along building face
-- Moderate brightness, smaller than sign lights
-- Color pool: 60% warm white, 25% warm yellow, 15% fluorescent white
+| Factory | Pool model | Notes |
+| --- | --- | --- |
+| `create_sign_light` | `ConeIllumination` | Palette-picked color (`sign_colors`), placed along road-facing building edges |
+| `create_parking_lot_light` | `BeamIllumination` | Pole height from `parking_height_min/max`, beam/bulb/reflector like a streetlight, laid out in a grid (`parking_grid_spacing_min/max`) |
+| `create_storefront_light` | `ConeIllumination` | Warm palette, spaced along building faces (`storefront_spacing_min/max`) |
 
 ---
 
@@ -249,46 +278,60 @@ Zones hold geometry and child objects (houses, building footprints) but do NOT s
 references to placed lights. Lights are placed by the placement engine and stored in
 the Scene's flat light collection.
 
+### RoadType
+
+```text
+RoadType: HIGHWAY, HIGHWAY_RAMP, MAJOR_ROAD, COLLECTOR, RESIDENTIAL, SERVICE, MINOR
+```
+
+Mapped from the OSM `highway` tag in `data/road_classifier.py`. `motorway_link` and
+`trunk_link` are `HIGHWAY_RAMP`; footways, cycleways, paths, and similar are dropped.
+
 ### RoadSegment
+
 Geometry, metadata, and assigned fixture profile. No light *instances* — those are
 created by the placement engine and stored in the Scene.
-```
+
+```text
 RoadSegment
-    geometry: LineString              # road centerline in local meters
+    geometry: np.ndarray             # (N, 3) ENU centerline
     road_type: RoadType
-    width: float                     # road width in meters (derived from type)
-    bearing: float                   # average direction
-    fixture_profile: FixtureProfile | None  # assigned on construction, None = no streetlights
+    width: float                     # meters, default per road type
+    oneway: bool = False             # geometry points in the direction of travel
+    road_key: str | None = None      # OSM ref (route number), else name; None if neither
+    fixture_profile: FixtureProfile | None = None  # set by the streetlight placer
 ```
 
-The fixture profile is assigned when the RoadSegment is created (during data processing).
-A `FixturePool` for the segment's road_type is rolled once — the result applies to the
-entire segment. If `fixture_profile is None`, the placement engine skips streetlight
-placement for this segment.
+The classifier keeps one copy of each two-way OSM edge (osmnx stores both directions) and
+normalizes `oneway` to a bool. The fixture profile is assigned by the streetlight placer,
+once per road (see FixturePool). If `fixture_profile is None`, the segment gets no
+streetlights.
 
 ### ResidentialZone
-```
+
+```text
 ResidentialZone
     boundary: Polygon
-    houses: list[House]              # generated from building footprints or subdivision
-    lot_coverage: float              # what fraction of the zone is built (vs yards/streets)
+    houses: list[House]              # from building footprints, or generated lots when sparse
 ```
 
 ### CommercialZone
-```
+
+```text
 CommercialZone
     boundary: Polygon
     building_footprints: list[Polygon]  # building shapes within the zone
     parking_areas: list[Polygon]        # open areas for parking lot light grids
 ```
 
-### DarkZone (parks, water, forest)
-```
+### DarkZone (parks, water, industrial)
+
+```text
 DarkZone
     boundary: Polygon
-    zone_type: str                   # "park", "water", "forest"
-    base_color: tuple[int, int, int] # very dark green, dark blue, etc.
-    # No lights (or extremely sparse path lights for parks)
+    zone_type: str                   # "park" (incl. forest, grass), "water", "industrial"
+    base_color: tuple[int, int, int] # from [zones.colors]: park_forest, water, industrial
+    # No lights
 ```
 
 ---
@@ -298,106 +341,119 @@ DarkZone
 The `Scene` class is the single object that owns all world state. Everything downstream
 (placement, rendering) receives a Scene — not a bag of lists.
 
-```
+```text
 Scene
     road_segments: list[RoadSegment]
     residential_zones: list[ResidentialZone]
     commercial_zones: list[CommercialZone]
     dark_zones: list[DarkZone]
+    buildings: list[Building]
     lights: list[LightSource]                # flat list, populated by placement engine
     car_pairs: list[CarLightPair]            # for render-time facing resolution
     camera: Camera
     config: SceneConfig
-    spatial_index: SpatialIndex
+    transformer: CoordinateTransformer | None  # ENU <-> WGS84, needed to save the camera
 
-    get_lights_in_frustum(camera) -> list[LightSource]
-    get_roads_in_frustum(camera) -> list[RoadSegment]
-    get_zones_in_frustum(camera) -> list of zone objects
-    get_lights_near(x, y, radius) -> list[LightSource]   # for illumination
-    add_lights(lights) -> None                             # also indexes spatially
+    build_spatial_index() -> None            # road, zone, and building indexes
+    add_lights(lights) -> None               # also indexes spatially (lazy light index)
+    add_car_pairs(car_pairs) -> None
+    get_lights_aabb() -> (min_x, min_y, max_x, max_y) | None
+    get_roads_in_rect(min_x, min_y, max_x, max_y) -> list[RoadSegment]
+    get_lights_near(x, y, radius) -> list[LightSource]
+    get_zones_in_rect(...) -> (residential, commercial, dark)
+    get_buildings_in_rect(...) -> list[Building]
 ```
+
+Built by `placement/scene_builder.py` (`build_scene` then `populate_lights`). A built
+scene's content (roads, zones, buildings, lights, car pairs, and the spatial indexes) is
+pickled to `<cache-dir>/scene_cache/` by `scene/scene_cache.py`, keyed on the seed, region,
+bounds, ENU origin, the `[lights]` / `[zones]` / `[buildings]` sections, and the OSM cache
+file signatures. Camera altitude, FOV, atmosphere, and grade are not in the key, so look
+tuning reuses the cached scene.
 
 ---
 
 ## Spatial Index
 
-Uniform grid (500m × 500m cells) for fast spatial queries. Used for:
+Uniform grid (500m × 500m cells) for fast spatial queries. The Scene keeps a separate index
+per kind (roads, zones, buildings, lights) so a query never scans another kind's items.
+Used for:
+
 - Frustum culling (which roads/lights are visible?)
 - Ground illumination (which lights are near this point?)
-- Preview LOD (what to skip at distance?)
+- Building and zone lookups for the ground and building passes
 
-```
+```text
 SpatialIndex
-    __init__(bounds, cell_size=500)
-    insert(item, position_or_bbox)
+    __init__(min_x, min_y, max_x, max_y, cell_size=500.0)
+    insert(item, min_x, min_y, max_x, max_y)  # all cells overlapping the bbox
+    insert_points(items, xs, ys)              # vectorized point insert (lights)
     query_rect(min_x, min_y, max_x, max_y) -> list
     query_radius(x, y, radius) -> list
+    get_item_count() -> int
 ```
 
-Generic — works for roads, lights, and zones.
+Generic — works for roads, lights, zones, and buildings.
 
 ---
 
 ## Configuration Structure
 
-All parameter ranges, color pools, and probabilities live in a TOML config file
-(`scene_config.toml`) at the project root. Defaults are baked into `config/defaults.py`.
-The user's TOML only needs to override what they want to change.
+All parameter ranges, color pools, and probabilities live in TOML. Defaults are baked into
+`config/defaults.py`; a TOML only needs to override what it changes. A config can be split
+into a per-city **place** file and a shared **look** file: the place file names the look
+with `look = "looks/night.toml"`, and loading merges `DEFAULTS ← look ← place`
+(`config/layers.py`). Saving splits it back: place keys (`look`, `region_name`, `seed`,
+`[bounds]`, `[camera]`, `[devmode]`) go to the place file, everything else to the look,
+except values the place file already overrides.
 
 ```python
 @dataclass
 class SceneConfig:
-    # Camera
-    camera: CameraConfig
-
-    # Quality
-    quality: QualityPreset
-
-    # Streetlight configs per road type
-    streetlight_configs: dict[RoadType, StreetLightConfig]
-
-    # Car configs per road type
-    car_configs: dict[RoadType, CarConfig]
-
-    # House config
-    house_config: HouseConfig
-
-    # Commercial config
-    commercial_config: CommercialConfig
-
-    # Atmosphere
-    atmosphere: AtmosphereConfig
-
-    # Color pools (can be overridden per object type)
-    color_pools: dict[str, ColorPool]
-
-    # Global params
+    camera: CameraConfig                       # lat/lon/altitude, target, fov, near/far
+    bounds: BoundsConfig                       # OSM download bbox
+    quality_presets: dict[str, QualityPreset]  # TOML key "quality"
     seed: int
-    max_render_distance: float
-    ambient_ground_brightness: float
-    bounding_box: tuple[float, float, float, float]  # (north, south, east, west)
+    zones: ZoneConfig                          # house generation, zone colors, ground tiles
+    lights: LightConfig                        # streetlights, cars, commercial, illumination knee
+    roads: RoadsConfig                         # export / preview road styles
+    atmosphere: AtmosphereConfig               # extinction, airlight, glow, vignette
+    grade: GradeConfig                         # exposure (stops), tonemap
+    stars: StarsConfig | None
+    devmode: DevmodeConfig | None
+    heat_haze: HeatHazeConfig | None
+    buildings: BuildingConfig | None           # extrusion and window settings
+    region_name: str | None                    # cache subdirectory name
+    look: str | None                           # path to the shared look file
 ```
 
-Loaded via `config/loader.py`: reads TOML, overlays onto defaults, returns immutable
-SceneConfig.
+`LightConfig` holds `streetlights` (`StreetLightConfig`: one pool-entry list per road type
+plus `color_temp_shift_k`), `cars` (`CarConfig`), `commercial` (`CommercialLightConfig`),
+and `illumination` (`IlluminationConfig`: `knee_start` / `knee_max`).
+
+Loaded via `config/loader.py`: reads the layered TOML, overlays it onto defaults, and builds
+the dataclasses by reflection (`config/serde.py`). The result is a mutable dataclass tree;
+the UI and GPU tools edit it in place and write it back with `devmode/config_writer.py`.
 
 ---
 
 ## Design Principles
+
 1. **The renderer is dumb**: it receives a `Scene` with a flat list of `LightSource` objects
-   and renders them. It doesn't know about cars vs houses. All the intelligence is in the
-   object constructors and placement logic.
+   and renders them. It doesn't know about cars vs signs. All the intelligence is in the
+   factories and placement logic. (`LightTag` exists for the GPU light table's re-evaluation,
+   not for render decisions.)
 2. **Zones don't own lights**: zones hold geometry. The placement engine reads zone geometry,
    creates light objects, and stores them in the Scene. This decouples placement from the
    data model.
 3. **Car facing is resolved at render time**: CarLightPair stores absolute travel direction.
    The render pipeline calls `resolve_facing(camera_forward)` before drawing. This keeps
    the preview correct when the camera moves.
-4. **Randomness is seeded**: every random choice (color picks, light counts, car positions)
-   uses a seeded RNG so renders are reproducible. Each placer gets its own RNG seeded
-   deterministically from the master seed.
-5. **Color pools are the primary tuning knob**: the fastest way to change the scene's feel
-   is adjusting color weights in scene_config.toml.
-6. **Objects own their lights**: a House generates its HouseLights. A CarLightPair generates
-   its two LightSources. The placement engine creates objects; objects create their own lights.
-   But the *containers* (zones, road segments) do not hold references to those lights.
+4. **Randomness is seeded**: every random choice (color picks, fixture picks, car positions,
+   window layout) uses a seeded RNG so renders are reproducible. Each placer gets its own RNG
+   seeded deterministically from the master seed.
+5. **Color pools and fixture pools are the primary tuning knobs**: the fastest way to change
+   the scene's feel is adjusting pool weights and color temperatures in the look file.
+6. **Objects own their lights**: a CarLightPair generates its three LightSources. The
+   placement engine creates objects; objects create their own lights. But the *containers*
+   (zones, road segments) do not hold references to those lights.

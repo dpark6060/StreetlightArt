@@ -16,6 +16,7 @@ from ..config.schema import FixturePoolEntry, SceneConfig
 # Streetlight road-type keys in display order. pretty() derives the label.
 _STREETLIGHT_ROAD_KEYS: t.Tuple[str, ...] = (
     "highway",
+    "highway_ramp",
     "major_road",
     "collector",
     "residential",
@@ -107,12 +108,6 @@ def build_light_catalog(config: SceneConfig) -> t.List[LightKind]:
 
     # Ground-pool soft knee — post-processing on the accumulated illumination map.
     kinds.append(LightKind("Illumination: Ground Pools", config.lights.illumination, None))
-
-    # Lit-window controls, shown only when the config has a [buildings] section.
-    # The window_ prefix scopes the section to the emissive-window fields (lit
-    # fraction, brightness, color temperature, saturation, sizing, glow).
-    if config.buildings is not None:
-        kinds.append(LightKind("Buildings: Windows", config.buildings, "window_"))
 
     # City-wide color_temp_shift_k master lever, which no per-pool entry covers.
     kinds.append(LightKind("Streetlights: Global", config.lights.streetlights, "color_temp_shift"))

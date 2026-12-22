@@ -133,6 +133,24 @@ class CoordinateTransformer:
         lon, lat = self._from_utm.transform(easting, northing)
         return float(lat), float(lon), float(up_m)
 
+    def enu_to_wgs84_batch(
+        self, east_m: np.ndarray, north_m: np.ndarray
+    ) -> t.Tuple[np.ndarray, np.ndarray]:
+        """Convert arrays of local ENU meters back to WGS84 lat/lon.
+
+        Args:
+            east_m (np.ndarray): East offsets in meters from origin.
+            north_m (np.ndarray): North offsets in meters from origin, same shape.
+
+        Returns:
+            tuple[np.ndarray, np.ndarray]: (lats, lons) in WGS84 degrees, same shape.
+        """
+        lons, lats = self._from_utm.transform(
+            np.asarray(east_m) + self._origin_easting,
+            np.asarray(north_m) + self._origin_northing,
+        )
+        return np.asarray(lats), np.asarray(lons)
+
 
 def get_utm_epsg(lat: float, lon: float) -> str:
     """Return the EPSG code of the UTM zone containing a WGS84 point.

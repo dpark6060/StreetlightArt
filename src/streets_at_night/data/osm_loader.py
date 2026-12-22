@@ -13,7 +13,8 @@ import osmnx as ox
 # v3: added "height" and "building:levels" to _BUILDINGS_KEEP_COLS so cached
 # buildings .gpkg files written before this change (which have neither
 # column) are transparently bypassed and re-downloaded with height data.
-_CACHE_SCHEMA_VERSION: int = 3
+# v4: added "ref" to _ROADS_KEEP_COLS (route numbers group a road's segments).
+_CACHE_SCHEMA_VERSION: int = 4
 
 _ROADS_PARAMS: dict = {"network_type": "drive"}
 
@@ -164,6 +165,7 @@ _ROADS_KEEP_COLS: t.List[str] = [
     "geometry",
     "highway",
     "name",
+    "ref",
     "osmid",
     "oneway",
     "length",

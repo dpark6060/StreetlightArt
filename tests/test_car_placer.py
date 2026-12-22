@@ -139,7 +139,7 @@ def test_place_cars_shared_pools_preserve_seeded_colors(straight_segment, light_
         straight_segment.geometry, density_min, density_max, old_rng
     )
     old_pairs = [
-        _create_car_at_point(point, tangent, straight_segment.road_type, light_config.cars, old_rng)
+        _create_car_at_point(point, tangent, straight_segment.oneway, light_config.cars, old_rng)
         for point, tangent in zip(sample_points, sample_tangents)
     ]
     for pair in old_pairs:
@@ -431,3 +431,31 @@ def test_create_car_at_point_east_west_road_lights_separated_along_y(light_confi
     # Assert — lights differ in y (perpendicular to travel), match in x
     assert abs(light_a.position[1] - light_b.position[1]) == pytest.approx(2.0)
     assert light_a.position[0] == pytest.approx(light_b.position[0])
+
+
+# ---------------------------------------------------------------------------
+# Travel direction: one-way and right-hand traffic
+# ---------------------------------------------------------------------------
+
+
+def test_place_cars_oneway_segment_all_cars_follow_geometry(straight_segment, light_config, rng):
+    # Arrange — geometry runs east, so every car must travel east
+    straight_segment.oneway = True
+
+    # Act
+    _, pairs = place_cars([straight_segment], light_config, rng)
+
+    # Assert
+    assert pairs
+    assert all(math.isclose(math.cos(p.travel_bearing), 1.0, abs_tol=1e-9) for p in pairs)
+
+
+def test_place_cars_two_way_segment_drives_on_the_right(straight_segment, light_config, rng):
+    # Act
+    _, pairs = place_cars([straight_segment], light_config, rng)
+
+    # Assert — eastbound cars sit south of the centerline, westbound north
+    for pair in pairs:
+        y = float(np.mean([l.position[1] for l in pair.get_lights()[:2]]))
+        eastbound = math.cos(pair.travel_bearing) > 0
+        assert (y < 0) == eastbound

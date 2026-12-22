@@ -7,7 +7,12 @@ import numpy as np
 
 from .color_pool import ColorPool
 from .illumination import BeamIllumination, ConeIllumination
-from .light_source import LightSource
+from .light_source import LightSource, LightTag
+
+# Core disc radii (m) per commercial light kind.
+SIGN_CORE_SIZE_M: float = 0.5
+PARKING_CORE_SIZE_M: float = 0.3
+STOREFRONT_CORE_SIZE_M: float = 0.25
 from ..config.schema import CommercialLightConfig
 
 
@@ -41,7 +46,8 @@ def create_sign_light(
         position=position,
         color=color,
         brightness=brightness,
-        size=0.5,
+        size=SIGN_CORE_SIZE_M,
+        tag=LightTag("sign"),
         glow_radius=config.sign_glow_radius,
         illumination_intensity=config.sign_illumination_intensity,
         illumination=ConeIllumination(
@@ -83,7 +89,8 @@ def create_parking_lot_light(
         position=position,
         color=color,
         brightness=brightness,
-        size=0.3,
+        size=PARKING_CORE_SIZE_M,
+        tag=LightTag("parking"),
         glow_radius=config.parking_glow_radius,
         illumination_intensity=config.parking_illumination_intensity,
         illumination=BeamIllumination(
@@ -124,7 +131,8 @@ def create_storefront_light(
         position=position,
         color=color,
         brightness=brightness,
-        size=0.25,
+        size=STOREFRONT_CORE_SIZE_M,
+        tag=LightTag("storefront"),
         glow_radius=config.storefront_glow_radius,
         illumination_intensity=config.storefront_illumination_intensity,
         illumination=ConeIllumination(

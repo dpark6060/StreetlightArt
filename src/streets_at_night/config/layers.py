@@ -19,8 +19,9 @@ from .defaults import DEFAULTS
 
 # Top-level keys that describe where and how a city is framed. Everything
 # else (lights, atmosphere, grade, buildings, roads, zones, ...) is the look.
+# Terrain is the place's: the camera altitude is framed against it.
 PLACE_KEYS: t.FrozenSet[str] = frozenset(
-    {"look", "region_name", "bounds", "camera", "devmode", "seed"}
+    {"look", "region_name", "bounds", "camera", "devmode", "seed", "terrain"}
 )
 
 LOOK_KEY: str = "look"

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from streets_at_night import scene_loader
+from streets_at_night.camera.camera import Camera
 from streets_at_night.config.schema import BoundsConfig
 
 
@@ -179,3 +180,55 @@ def test_target_position_enu_converts_via_transformer(config):
     result = scene_loader.target_position_enu(config, transformer)
 
     assert np.array_equal(result, np.array([40.0, 50.0, 60.0]))
+
+
+# ---------------------------------------------------------------------------
+# load_terrain
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def terrain_camera() -> Camera:
+    """A camera at (1000, -2000, 1500) with a 60 km far plane."""
+    return Camera(position=np.array([1000.0, -2000.0, 1500.0]), target=np.array([0.0, 0.0, 0.0]),
+                  fov_deg=60.0, aspect_ratio=16 / 9, near=100.0, far=60000.0)
+
+
+@mock.patch("streets_at_night.scene_loader.load_elevation_grid", autospec=True)
+def test_load_terrain_off_is_flat_square_reaching_the_far_plane(
+    mock_load_grid, default_scene_config, terrain_camera, tmp_path
+):
+    """With terrain off nothing is downloaded, and the ground still covers the view."""
+    # Arrange
+    default_scene_config.terrain.enabled = False
+
+    # Act
+    terrain = scene_loader.load_terrain(default_scene_config, terrain_camera, tmp_path)
+
+    # Assert
+    mock_load_grid.assert_not_called()
+    assert terrain.origin == (1000.0 - 60000.0, -2000.0 - 60000.0)
+    assert terrain.spacing == 120000.0
+    np.testing.assert_array_equal(terrain.heights, 0.0)
+
+
+@mock.patch("streets_at_night.scene_loader.load_elevation_grid", autospec=True)
+def test_load_terrain_on_loads_grid_and_exaggerates(
+    mock_load_grid, default_scene_config, terrain_camera, tmp_path
+):
+    # Arrange
+    default_scene_config.terrain.enabled = True
+    default_scene_config.terrain.vertical_exaggeration = 2.0
+    points = scene_loader.TERRAIN_GRID_POINTS
+    mock_load_grid.return_value = np.full((points, points), 300.0, dtype=np.float32)
+
+    # Act
+    terrain = scene_loader.load_terrain(default_scene_config, terrain_camera, tmp_path)
+
+    # Assert
+    xs, ys, _, cache_dir = mock_load_grid.call_args.args
+    assert (xs[0], xs[-1], len(xs)) == (-59000.0, 61000.0, points)
+    assert (ys[0], ys[-1], len(ys)) == (-62000.0, 58000.0, points)
+    assert cache_dir == tmp_path
+    assert terrain.spacing == pytest.approx(120000.0 / (points - 1))
+    np.testing.assert_array_equal(terrain.heights, 600.0)

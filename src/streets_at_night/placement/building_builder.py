@@ -19,6 +19,7 @@ import typing as t
 
 import geopandas as gpd
 import numpy as np
+import shapely
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.strtree import STRtree
 
@@ -65,7 +66,9 @@ def build_buildings(
     if not config.enabled:
         return []
 
-    osm_buildings = _build_osm_buildings(buildings_gdf, transformer, config, rng)
+    osm_buildings = _build_osm_buildings(
+        buildings_gdf, residential_zones, transformer, config, rng
+    )
     house_buildings = _build_house_buildings(residential_zones, osm_buildings, config, rng)
     return osm_buildings + house_buildings
 
@@ -77,6 +80,7 @@ def build_buildings(
 
 def _build_osm_buildings(
     buildings_gdf: t.Optional[gpd.GeoDataFrame],
+    residential_zones: t.List[ResidentialZone],
     transformer: CoordinateTransformer,
     config: BuildingConfig,
     rng: random.Random,
@@ -85,6 +89,8 @@ def _build_osm_buildings(
 
     Args:
         buildings_gdf (GeoDataFrame or None): OSM building footprints (WGS84).
+        residential_zones (list[ResidentialZone]): Zones that class an
+            untyped building (``building=yes``) as residential.
         transformer (CoordinateTransformer): WGS84 → ENU converter.
         config (BuildingConfig): Building generation parameters.
         rng (random.Random): Seeded RNG for height jitter and window seeds.
@@ -97,14 +103,18 @@ def _build_osm_buildings(
 
     records = _iter_building_records(buildings_gdf)
     polygons, kinds, height_tags, levels_tags = _flatten_building_records(records)
-    footprints = _batch_convert_footprints(polygons, transformer)
+    converted = _batch_convert_footprints(polygons, transformer)
+    rows = [
+        (footprint, kind, height_tag, levels_tag)
+        for footprint, kind, height_tag, levels_tag in zip(
+            converted, kinds, height_tags, levels_tags
+        )
+        if footprint is not None
+    ]
+    in_zone = _is_in_residential_zone([row[0] for row in rows], residential_zones)
 
     buildings = []
-    for footprint, kind, height_tag, levels_tag in zip(
-        footprints, kinds, height_tags, levels_tags
-    ):
-        if footprint is None:
-            continue
+    for (footprint, kind, height_tag, levels_tag), in_residential_zone in zip(rows, in_zone):
         height = _resolve_building_height(height_tag, levels_tag, kind, config, rng)
         buildings.append(
             Building(
@@ -112,9 +122,67 @@ def _build_osm_buildings(
                 height=height,
                 building_kind=kind,
                 window_seed=rng.randint(0, 2**32 - 1),
+                zone_class=_get_zone_class(kind, bool(in_residential_zone)),
             )
         )
     return buildings
+
+
+# ---------------------------------------------------------------------------
+# Zone class (picks the window style together with height)
+# ---------------------------------------------------------------------------
+
+# OSM kinds that light like homes, and like businesses. Every other kind
+# (``yes`` on most buildings) is classed by the zone it stands in.
+_RESIDENTIAL_KINDS: t.FrozenSet[str] = frozenset({
+    "house", "detached", "residential", "apartments", "terrace", "semidetached_house",
+    "bungalow", "static_caravan", "dormitory", "cabin", "houseboat", "farm",
+})
+_COMMERCIAL_KINDS: t.FrozenSet[str] = frozenset({
+    "commercial", "retail", "office", "industrial", "warehouse", "school", "university",
+    "college", "kindergarten", "hospital", "hotel", "civic", "government", "public",
+    "supermarket", "church", "train_station", "transportation",
+})
+
+
+def _get_zone_class(kind: str, in_residential_zone: bool) -> str:
+    """Class a building residential or commercial from its OSM kind, else its zone.
+
+    Args:
+        kind (str): OSM ``building`` tag value.
+        in_residential_zone (bool): The footprint centroid lies in a
+            residential zone.
+
+    Returns:
+        str: "residential" or "commercial".
+    """
+    if kind in _RESIDENTIAL_KINDS:
+        return "residential"
+    if kind in _COMMERCIAL_KINDS:
+        return "commercial"
+    return "residential" if in_residential_zone else "commercial"
+
+
+def _is_in_residential_zone(
+    footprints: t.List[np.ndarray], residential_zones: t.List[ResidentialZone]
+) -> np.ndarray:
+    """Check which footprint centroids fall inside a residential zone.
+
+    Args:
+        footprints (list[np.ndarray]): (N, 2) ENU footprints.
+        residential_zones (list[ResidentialZone]): Zones with ENU boundaries.
+
+    Returns:
+        np.ndarray: (len(footprints),) bool.
+    """
+    inside = np.zeros(len(footprints), dtype=bool)
+    if not footprints or not residential_zones:
+        return inside
+    tree = STRtree([zone.boundary for zone in residential_zones])
+    centroids = shapely.points(np.array([footprint.mean(axis=0) for footprint in footprints]))
+    point_index, _ = tree.query(centroids, predicate="within")
+    inside[point_index] = True
+    return inside
 
 
 def _iter_building_records(buildings_gdf: gpd.GeoDataFrame) -> t.List[dict]:
@@ -449,6 +517,7 @@ def _build_house_buildings(
             height=_apply_height_jitter(house_height_default, config.height_jitter, rng),
             building_kind="house",
             window_seed=rng.randint(0, 2**32 - 1),
+            zone_class="residential",
         )
         for polygon in unmatched
     ]

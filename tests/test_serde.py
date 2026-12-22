@@ -1,17 +1,24 @@
 # Radical
 """Unit tests for streets_at_night.config.serde reflection walkers."""
 
+import copy
 import typing as t
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
+from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.loader import load_config
 from streets_at_night.config.schema import (
     AtmosphereConfig,
+    BuildingConfig,
     ColorPoolConfig,
     FixtureProfileConfig,
+    FloatRange,
+    KelvinRange,
+    WindowConfig,
+    WindowStyle,
 )
 from streets_at_night.config.serde import dataclass_from_dict, dataclass_to_dict
 
@@ -211,3 +218,81 @@ def test_scene_config_quality_rename_round_trips():
     assert "quality" in as_dict
     assert "quality_presets" not in as_dict
     assert set(cfg.quality_presets.keys()) == set(as_dict["quality"].keys())
+
+
+# ---------------------------------------------------------------------------
+# Ranges and window config
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def windows_data() -> dict:
+    """A copy of the default [windows] table."""
+    return copy.deepcopy(DEFAULTS["windows"])
+
+
+def test_window_style_ranges_load_as_typed_ranges(windows_data):
+    """Editors pick the control from the type, so Kelvin ranges must stay KelvinRange."""
+    # Act
+    style = dataclass_from_dict(WindowStyle, windows_data["styles"]["commercial"])
+
+    # Assert
+    assert type(style.width_m) is FloatRange
+    assert type(style.color_temp_k) is KelvinRange
+    assert style.width_m == FloatRange(*windows_data["styles"]["commercial"]["width_m"])
+
+
+def test_window_config_round_trips_ranges_as_lists(windows_data):
+    # Act
+    as_dict = dataclass_to_dict(dataclass_from_dict(WindowConfig, windows_data))
+
+    # Assert
+    assert as_dict == windows_data
+
+
+def test_range_with_lo_above_hi_raises(windows_data):
+    # Arrange
+    windows_data["styles"]["commercial"]["width_m"] = [3.0, 1.0]
+
+    # Act & Assert
+    with pytest.raises(ValueError, match="lo > hi"):
+        dataclass_from_dict(WindowConfig, windows_data)
+
+
+def test_range_with_wrong_length_raises(windows_data):
+    # Arrange
+    windows_data["styles"]["commercial"]["width_m"] = [1.0]
+
+    # Act & Assert
+    with pytest.raises(ValueError, match=r"\[lo, hi\]"):
+        dataclass_from_dict(WindowConfig, windows_data)
+
+
+def test_window_style_unknown_base_raises(windows_data):
+    # Arrange
+    windows_data["styles"]["commercial"]["base"] = "industrial"
+
+    # Act & Assert
+    with pytest.raises(ValueError, match="industrial"):
+        dataclass_from_dict(WindowConfig, windows_data)
+
+
+def test_window_config_base_without_ground_style_raises(windows_data):
+    """Low buildings of that base would get no style and render no windows."""
+    # Arrange
+    del windows_data["styles"]["residential"]
+
+    # Act & Assert
+    with pytest.raises(ValueError, match="min_height_m = 0"):
+        dataclass_from_dict(WindowConfig, windows_data)
+
+
+def test_building_config_with_old_window_keys_raises():
+    """Pre-[windows] configs would otherwise lose their window tuning silently."""
+    # Arrange
+    data = copy.deepcopy(DEFAULTS["buildings"])
+    data["window_glow_m"] = 0.6
+
+    # Act & Assert
+    with pytest.raises(ValueError, match=r"\[windows\]"):
+        dataclass_from_dict(BuildingConfig, data)

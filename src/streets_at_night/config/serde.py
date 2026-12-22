@@ -16,13 +16,24 @@ Two generic walkers do almost everything:
 
 A tiny registry handles the cases that aren't pure field-by-field reflection:
 color pools (``[[hex, weight], ...]`` <-> list of tuples), the fixture-profile
-migration guard, and — declared as field metadata on ``schema.py`` — the
-``quality``/``quality_presets`` key rename and the ``haze_color`` hex<->tuple
-transform.
+migration guard, ranges (``[lo, hi]`` <-> ``FloatRange``), the ``[buildings]``
+window-key migration guard, the window style checks, and — declared as field
+metadata on ``schema.py`` — the ``quality``/``quality_presets`` key rename and
+the ``haze_color`` hex<->tuple transform.
 """
 
 import dataclasses
 import typing as t
+
+from ..models.building import ZONE_CLASSES
+from .schema import (
+    BuildingConfig,
+    ColorPoolConfig,
+    FixtureProfileConfig,
+    FloatRange,
+    KelvinRange,
+    WindowConfig,
+)
 
 # cls -> callable(data: dict) -> instance   (bypasses generic field walk)
 _FROM_HOOKS: t.Dict[type, t.Callable[[dict], t.Any]] = {}
@@ -191,7 +202,6 @@ def _rgb_tuple_to_hex(value: t.Sequence[int]) -> str:
 
 def _register_special_cases() -> None:
     """Register the (de)serializers that aren't pure field reflection."""
-    from .schema import ColorPoolConfig, FixtureProfileConfig
 
     # Color pool: TOML [[hex, weight], ...] <-> dataclass list of (hex, weight).
     register_hooks(
@@ -217,6 +227,69 @@ def _register_special_cases() -> None:
         return _generic_from_dict(FixtureProfileConfig, data)
 
     register_hooks(FixtureProfileConfig, from_dict=_fixture_profile_from_dict)
+
+    # Ranges: TOML [lo, hi] <-> FloatRange / KelvinRange.
+    for range_cls in (FloatRange, KelvinRange):
+        register_hooks(
+            range_cls,
+            from_dict=lambda value, cls=range_cls: _range_from_list(cls, value),
+            to_dict=lambda rng: [rng.lo, rng.hi],
+        )
+
+    register_hooks(BuildingConfig, from_dict=_building_config_from_dict)
+    register_hooks(WindowConfig, from_dict=_window_config_from_dict)
+
+
+def _range_from_list(cls: type, value: t.Sequence[float]) -> t.Any:
+    """Build a FloatRange (or subclass) from a TOML ``[lo, hi]`` pair.
+
+    Raises:
+        ValueError: Not two numbers, or lo > hi.
+    """
+    if len(value) != 2:
+        raise ValueError(f"A range must be [lo, hi], got {list(value)!r}")
+    lo, hi = float(value[0]), float(value[1])
+    if lo > hi:
+        raise ValueError(f"Range [lo, hi] has lo > hi: [{lo}, {hi}]")
+    return cls(lo, hi)
+
+
+def _building_config_from_dict(data: dict) -> t.Any:
+    """Build a BuildingConfig, refusing window keys that moved to ``[windows]``.
+
+    Raises:
+        ValueError: ``[buildings]`` still holds ``window_*`` keys.
+    """
+    moved = sorted(key for key in data if key.startswith("window_"))
+    if moved:
+        raise ValueError(
+            f"[buildings] still has window settings {moved}. Window look moved to the "
+            "[windows] section (per-style ranges under [windows.styles.<name>]); move "
+            "glow/extinction/max distance there and delete the old keys."
+        )
+    return _generic_from_dict(BuildingConfig, data)
+
+
+def _window_config_from_dict(data: dict) -> t.Any:
+    """Build a WindowConfig and check every building base gets a style.
+
+    Raises:
+        ValueError: A style names an unknown base, or a base has no style
+            starting at height 0 (buildings of that base would get none).
+    """
+    config = _generic_from_dict(WindowConfig, data)
+    for name, style in config.styles.items():
+        if style.base not in ZONE_CLASSES:
+            raise ValueError(
+                f"[windows.styles.{name}] base {style.base!r} is not one of {ZONE_CLASSES}"
+            )
+    for base in ZONE_CLASSES:
+        if not any(s.base == base and s.min_height_m == 0.0 for s in config.styles.values()):
+            raise ValueError(
+                f"[windows.styles] has no style with base = {base!r} and "
+                "min_height_m = 0; add one so every building gets a style."
+            )
+    return config
 
 
 _register_special_cases()

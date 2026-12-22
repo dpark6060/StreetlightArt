@@ -23,7 +23,7 @@ from ..config.schema import CarConfig
 _PLACEHOLDER_COLOR: t.Tuple[int, int, int] = (255, 255, 255)
 
 # Car light physical constants
-_LIGHT_SIZE: float = 0.15
+CAR_LIGHT_SIZE_M: float = 0.15
 
 
 class CarLightPair:
@@ -111,6 +111,26 @@ class CarLightPair:
         # The headlight cone is a world-space fact, independent of the camera,
         # so it is refreshed unconditionally (receding cars still cast it).
         self._apply_cone_properties()
+
+    @property
+    def headlight_color(self) -> t.Tuple[int, int, int]:
+        """The car's sampled headlight color (sRGB 0-255)."""
+        return self._headlight_color
+
+    @property
+    def headlight_brightness(self) -> float:
+        """The car's sampled headlight brightness."""
+        return self._headlight_brightness
+
+    @property
+    def taillight_color(self) -> t.Tuple[int, int, int]:
+        """The car's sampled taillight color (sRGB 0-255)."""
+        return self._taillight_color
+
+    @property
+    def taillight_brightness(self) -> float:
+        """The car's sampled taillight brightness."""
+        return self._taillight_brightness
 
     def get_lights(self) -> t.List[LightSource]:
         """Return the LightSource instances for this car.
@@ -215,7 +235,7 @@ class CarLightPair:
             position=position,
             color=_PLACEHOLDER_COLOR,
             brightness=0.0,
-            size=_LIGHT_SIZE,
+            size=CAR_LIGHT_SIZE_M,
             glow_radius=0.0,
             illumination_intensity=0.0,
             illumination=None,

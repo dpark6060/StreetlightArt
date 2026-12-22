@@ -6,14 +6,18 @@ Renders an aerial night view of San Bernardino, CA using OpenStreetMap road data
 
 **What it does:**
 
-1. **`verify`** — Downloads road, land use, and building data from OSM via `osmnx` for a bounding box (default: San Bernardino area, `scene_config.toml [bounds]`). Caches raw data as `.gpkg` files in `cache/`. Classifies roads by OSM `highway` tag into 6 `RoadType` categories. Saves a matplotlib verification plot to `output/verify.png`.
+1. **`verify`** — Downloads road, land use, and building data from OSM via `osmnx` for a bounding box (default: San Bernardino area, `scene_config.toml [bounds]`). Caches raw data as `.gpkg` files in `cache/`. Classifies roads by OSM `highway` tag into 7 `RoadType` categories (`motorway_link`/`trunk_link` → `HIGHWAY_RAMP`) and drops osmnx's reverse-duplicate edges of two-way streets. OSM `ref` is kept in the roads gpkg (it feeds `RoadSegment.road_key`). Saves a matplotlib verification plot to `output/verify.png`.
 2. **`preview`** — Builds a fully populated `Scene` (roads, zones, streetlights, cars, commercial lights, and lit-window buildings; ENU meters via the origin's UTM zone; spatial index at 500m cell size). Generates a flat top-down road map (`PIL.Image`, cached as `cache/flat_map_*.png`). Runs a pygame event loop at 1280x720 where each frame raycasts every screen pixel through the camera to the z=0 ground plane and samples the flat map, then optionally applies heat-haze distortion. WASD/QE/arrows/mouse-drag for camera control. P for screenshot, R for reset, C to save the current camera position back to the TOML config, ESC to quit. `--no-lights` skips light rendering for a faster preview.
-3. **`render`** — Builds the same fully populated Scene, but renders via `PillowBackend` at a configurable quality preset (low=1920x1080, medium=3840x2160, high=7680x4320, overridable with `--width`/`--height`). Runs the full linear-HDR pass pipeline (ground, roads, illumination, lights, atmosphere, compositor) with progress reporting per pass. Saves PNG or TIFF to `output/render.png` (`--format`, `--no-lights` to skip illumination/light passes).
+3. **`render`** — Builds the same fully populated Scene, but renders via `PillowBackend` at a configurable quality preset (low=1920x1080, medium=3840x2160, high=7680x4320, overridable with `--width`/`--height`). Runs the full linear-HDR pass pipeline (ground, roads, buildings, illumination, lights, atmosphere, compositor) with progress reporting per pass. Saves PNG or TIFF to `output/render.png` (`--format`, `--no-lights` to skip illumination/light passes, `--no-scene-cache` to force a scene rebuild, `--gpu` for the GPU renderer, see 9).
 4. **`animate`** — Animates Kolmogorov heat-haze distortion over a previously rendered still image (`output/render.png` by default). Two modes: an interactive pygame window (default, press P to save a frame, ESC to quit), or `--record FILE` which renders frames offline through `imageio`/ffmpeg to an MP4 at a chosen quality/resolution, optionally with `--seamless` looping via a crossfade tail. Requires `[heat_haze] enabled = true` in the config; the depth map used for haze distortion is rebuilt from the config camera at the target resolution.
 5. **`devmode`** — Alias that opens the tabbed `ui` directly on its Devmode tab (`run_ui(..., initial_tab="Devmode")`). Keeps `--cache-dir`; the old `--real-tiles` flag is gone (the tab has a synthetic/real toggle). The standalone `cmd_devmode` event loop and hand-written control panel were removed in the Fable UI rework — the Devmode tab now owns scene rendering and panel construction.
 6. **`ui`** — Launches the tabbed pygame + pygame-gui window (`ui/app.py`, `run_ui`) that wraps every command as a tab (Verify, Preview, Render, Animate, Devmode) behind a shared config bar. `--tab` picks the tab to open on launch (default `Verify`); `--cache-dir` sets the OSM cache directory. Tabs run work off the main thread via `ui/jobs.py` (`JobRunner`) and share an `AppState` (`ui/app_state.py`) holding the working `SceneConfig`, its path, and the cache dir.
 
-7. **`tune`** — Opens a separate real-time GPU window (`gpu/tune_app.py`, wgpu on Metal + rendercanvas/glfw + imgui) with a human-scale scene: an E-W road, a small shop with lit windows/sign/storefronts, a 4.7 m car, a 1.75 m person, and 4 poles at the selected fixture's sampled spacing. Panel tabs: Road / Commercial (streetlight pools, parking — picking one mounts it on the poles — head/taillights), Building (windows, signs, storefronts), Scene (illumination brightness, knee, grade, glow shape). Drag orbits, shift+drag pans, scroll zooms, R resets. Save writes via `config_writer`. The light math is a WGSL port of the CPU passes; `tests/test_gpu_parity.py` renders on the GPU and compares against the numpy functions (skipped without a wgpu adapter).
+7. **`tune`** — Opens a separate real-time GPU window (`gpu/tune_app.py`, wgpu on Metal + rendercanvas/glfw + imgui) with a human-scale scene: an E-W road, a small shop with lit windows/sign/storefronts, a 4.7 m car, a 1.75 m person, and 4 poles at the selected fixture's sampled spacing. Panel tabs: Road / Commercial (streetlight pools, parking — picking one mounts it on the poles — head/taillights), Building (window globals and the shop's resolved window style via the `gpu/ui` inspector, then signs, storefronts), Scene (illumination brightness, knee, grade, glow shape). Drag orbits, shift+drag pans, scroll zooms, R resets. Save writes via `config_writer`. The light math is a WGSL port of the CPU passes; `tests/test_gpu_parity.py` renders on the GPU and compares against the numpy functions (skipped without a wgpu adapter).
+
+8. **`studio`** — GPU Studio (`gpu/studio_app.py`): the whole city rendered live on the GPU, starting at the config camera (`OrbitCamera.from_camera`; drag orbits, shift+drag pans, scroll zooms, limits 2× near to far/2, no reset key, view is never saved to TOML), with every setting in a main menu bar (Adobe-style): File (Save, Save As via a native non-blocking dialog `gpu/ui/save_dialog.py`, Export), Edit (Undo: last 10 changes, one change = one press-to-release gesture, whole-config snapshots restored in place, `gpu/ui/history.py`), one menu per settings category (Streetlights > road class > All pools / Unlit share / Pool N, Commercial, Cars, Buildings incl. Windows, Ground incl. Terrain, Scene), View (view quality), Window (close all panels), and a status bar along the bottom. Each item opens a floating settings panel; several can be open and they dock together (ImGui docking). Each panel has a Revert button that copies its own fields back from a config copy taken when the panel opened (`PanelEntry.revert`); a Revert is one undoable change. Catalog: `gpu/studio_menus.py`; most panels are hand-written sections (`gpu/studio_spec.py`: every field has a control, range, tooltip, and a work tag); window panels are drawn by the generic `gpu/ui` inspector from `ui(...)` metadata on the schema fields. Edits re-render immediately; light value edits re-evaluate the `LightTable` (~40 ms); window style edits re-evaluate the `WindowTable` (~50 ms); spacing/weights/density/palettes re-place lights in the background (~3 s); baked colors rebuild GPU geometry in the background. Streetlight classes have an "All pools" section that writes only the edited field to every pool. Placement/geometry jobs are debounced 0.35 s and run one at a time. A Low/High "View quality" combo picks point-sampled vs area-integrated windows. Save goes through `write_config`; Export renders the current orbit view at the `--quality` preset (default `high`, always High view quality) to `output/<region>_studio_<timestamp>.png`. Camera moves re-run the light eval (~20 fps dragging); car facing and the ground disc stay baked for the config camera.
+
+9. **`render --gpu`** — the same GPU city renderer as a CLI export from the config camera (8K Rochester ≈ 11 s including scene load). Rejects `--no-lights`. With `[terrain] enabled`, `render` without `--gpu` exits (the CPU renderer is always flat).
 
 **Key constraints:**
 
@@ -22,7 +26,14 @@ Renders an aerial night view of San Bernardino, CA using OpenStreetMap road data
 - UTM zone is derived from the coordinate origin longitude/latitude (`get_utm_epsg` in `camera/coordinates.py`), so any city projects correctly; the zone EPSG is exposed as `CoordinateTransformer.utm_epsg`
 - Road classification drops footways, cycleways, paths, pedestrian, tracks, steps, bridleway
 - Flat map capped at 8000px in either dimension; resolution auto-scales coarser if exceeded
-- Zones, streetlights, cars, commercial lights, atmosphere, and heat haze are all implemented (not stubs); houses render as extruded building geometry with lit windows (`models/building.py`, `placement/building_builder.py`, `rendering/building_pass.py`) rather than point lights, with a single-row window fallback for one-story heights and a residential lit fraction of 0.4 for house/detached/residential kinds; `zone_builder.py` builds residential/commercial/dark zones from OSM land use + building footprints, `RoadSegment.fixture_profile` drives per-segment streetlight sampling
+- Zones, streetlights, cars, commercial lights, atmosphere, and heat haze are all implemented (not stubs); houses render as extruded building geometry with lit windows (`models/building.py`, `placement/building_builder.py`, `rendering/building_pass.py`) rather than point lights, with a single-row window fallback for one-story heights; `zone_builder.py` builds residential/commercial/dark zones from OSM land use + building footprints, `RoadSegment.fixture_profile` drives streetlight sampling
+- Streetlight fixture picks are per road, not per segment: `place_streetlights` shares one `FixturePool.pick()` per `(road_type, road_key)`, where `road_key` is the first OSM `ref` route (split on `;`), else `name`, else None (`scene_builder._road_keys`). Unkeyed segments (most ramps) still pick individually
+- One-way handling: `RoadSegment.oneway`; cars obey it and drive on the right; one-way highway carriageways and ramps light only the right (outer) edge. A dedupe pass drops poles within 0.6 × road width of an already-placed pole
+- Built scenes are cached on disk (`scene/scene_cache.py`), keyed on seed, region, bounds, origin, `[lights]`, `[zones]`, `[buildings]`, and the OSM gpkg signatures (not `[windows]` or `[terrain]`). Bump `SCENE_CACHE_VERSION` when placement logic changes output for the same inputs
+- Terrain (GPU only, `[terrain]`, a place key): the Scene stays flat (placed heights are above the ground); the GPU stands it on a `Terrain` (`models/terrain.py`, heights in m above sea level on a 2048² grid over camera ± far, interpolated on the same triangles the GPU draws). `scene_loader.load_terrain` returns flat ground when off, else elevation from public Terrarium tiles (`data/elevation_loader.py`, cached under `<cache>/terrain/`) × vertical exaggeration. The terrain shader (`gpu/shaders/city_terrain.wgsl`) draws the grid and paints each pixel from a top-down zone color map plus road segments found through a cell grid, so roads are never separate geometry (no z-fighting). Albedo alpha 1 marks ground; pool decals are front-face boxes around each pool lit only on ground pixels. Buildings stand on the lowest ground under their footprint (walls sink 1 m); `LightTable.ground_z` lifts lights. The CPU renderer, preview, devmode and the animate heat-haze depth stay flat; bridges follow the ground
+- Windows: each `Building` has a `zone_class` (residential/commercial: specific OSM kind, else residential-zone membership); its window style is the `[windows.styles.<name>]` entry with that `base` and the highest `min_height_m` at or below its height (styles are config, adding one needs no code). `rendering/window_table.py` evaluates the config into a `WindowTable` (per building: picked floor height, window size, pitch, margins, color slice; per floor: Kelvin and lit probability, commercial floors grouped into runs). The CPU pass and the WGSL wall shader both read it and make only per-window draws from one PCG hash (`rendering/window_hash.py` is the numpy port), so they light the same windows. Ranges are `FloatRange`/`KelvinRange`, TOML `[lo, hi]`; `window_*` keys left in `[buildings]` fail to load
+- Configs are layered (`config/layers.py`): a place file sets `look = "looks/night.toml"`; load merges DEFAULTS ← look ← place, and `split_for_save` routes saved values back to the file they came from
+- Light glows are culled when their glow square misses the frame (not by center), in both the CPU `light_pass` and GPU sprites
 - Export lighting is a linear-HDR pipeline: light contributions accumulate unclamped in a float32 linear buffer (`PillowBackend._light`), and a single compositor pass at the end applies exposure, ACES tone mapping, and sRGB encoding — intermediate passes never clamp
 - Atmosphere includes airlight/extinction: the same `falloff_distance` extinction coefficient that dims lights with range also drives a depth-based airlight veil in `atmosphere_pass.py`
 - Streetlight ground pools can be "physical" (derived from pole height + `beam_angle_deg`, when both are set) or a legacy authored two-zone cone (inner flat zone + falloff curve), selected per-fixture in `illumination_pass.py`
@@ -31,39 +42,58 @@ Renders an aerial night view of San Bernardino, CA using OpenStreetMap road data
 - The `ui` and `devmode` subcommands both dispatch to `run_ui`; `main()` passes `config_path=None` when the `--config` file does not exist so the UI opens in a blank/save-as state
 - The UI holds one in-memory "working config" (`AppState.config`) shared by every tab; edits mutate it and only reach disk on a tab's Save/Render. Slow work (OSM load, verify, render, MP4 record) runs on a single background `JobRunner` — one job at a time, and the tab bar is disabled while a job runs so a result can't be delivered to the wrong tab
 
+## Notebook
+
+`notebook/` is the project notebook, an OKF bundle with one folder per component (data, placement, lighting-model, cpu-renderer, gpu-renderer, studio-and-tune, config, animation, ui-devmode). Each folder has `overview.md`, `decisions.md`, `future-work.md`, `log.md`, and an `index.md`.
+
+When you make a decision, finish work, add a feature, or change behavior, record it in the affected component's folder in the same session:
+
+- `log.md`: a dated entry (`## YYYY-MM-DD`, newest first) with the commit hash or "uncommitted"
+- `decisions.md`: what was decided, why, and what was rejected (including open questions)
+- `future-work.md`: bugs found, limitations, and follow-ups; remove items once done
+- `overview.md`: update when how the component works changes
+
+Read the component's notebook entries before changing it. After editing, run `python3 ~/.claude/skills/okf-lint/scripts/okf_lint.py notebook --fix` and clear the findings.
+
 ## Structure
 
-```
-scene_config.toml          # Camera, bounds, quality presets, lights, zones, atmosphere, heat_haze, devmode
+```text
+scene_config.toml          # Place file: region, camera, bounds, devmode; `look = "looks/night.toml"` supplies the rest
+looks/night.toml           # Shared look: lights, zones, buildings, windows, atmosphere, grade, stars, heat_haze
+scene_config_*.toml        # Other places/variants (e.g. NewDevmode_Rochester)
 pyproject.toml             # uv/hatchling build config
 cache/                     # OSM .gpkg caches, flat map PNG/JSON cache, ground tile cache
 output/                    # Rendered images, screenshots, recorded animations
 src/streets_at_night/
   __main__.py              # python -m entry, calls main()
   main.py                  # CLI: verify/preview/render/animate/ui/devmode subcommands, scene loading
-  scene_loader.py          # load_scene / bounds_to_bbox — OSM→Scene assembly shared by CLI + UI
+  scene_loader.py          # load_scene / load_terrain / bounds_to_bbox — OSM→Scene assembly and the ground under it, shared by CLI + UI
   config/
     schema.py              # Dataclasses: SceneConfig and all nested config sections
     defaults.py            # DEFAULTS dict — base config values
     loader.py              # load_config() — TOML → SceneConfig with deep merge
     layers.py              # Place/look layering: `look = "..."` merges DEFAULTS ← look ← place; split_for_save routes saves back
-    serde.py               # dataclass_from_dict / dataclass_to_dict reflection walkers
+    serde.py               # dataclass_from_dict / dataclass_to_dict reflection walkers (+ range, [windows], migration hooks)
+    ui_meta.py             # UiMeta / ui() field metadata (label, tooltip, range, work tag) read by the gpu/ui inspector
     camera_io.py           # save_camera_position — write camera pose back to a TOML config
     paths.py               # resolve_cache_dir and other path helpers
   models/
     road_types.py          # RoadType enum (HIGHWAY..MINOR)
-    road_segment.py        # RoadSegment dataclass — geometry, type, width, fixture_profile
+    road_segment.py        # RoadSegment dataclass — geometry, type, width, oneway, road_key, fixture_profile
+    illumination.py        # Ground-pool models attached to a LightSource (physical or authored cone)
     light_source.py        # LightSource dataclass — universal light model consumed by renderer
     streetlight.py         # FixtureProfile, FixturePool, StreetLight factory
     car.py                 # CarLightPair — paired headlight/taillight set for one car
     house.py                # House data model — footprint and colors
     building.py              # Building dataclass — extruded footprint geometry for mass/window rendering
+    terrain.py               # Terrain — ground heights on a grid, interpolated on the GPU mesh's triangles
     commercial.py            # Factory functions for commercial zone light sources
     zones.py                # ResidentialZone, CommercialZone, DarkZone data containers
     color_pool.py            # Weighted random color selection from a named palette
     range_param.py           # Numeric parameter with configurable min/max + distribution
   data/
     osm_loader.py           # load_roads/land_use/buildings — osmnx download + .gpkg cache
+    elevation_loader.py     # load_elevation_grid — Terrarium elevation tiles (AWS Open Data) → ENU height grid, cached
     road_classifier.py      # classify_roads — OSM highway tag → RoadType
     verify_plot.py          # save_verification_plot — matplotlib dark-theme figure
     zone_builder.py         # build_zones — OSM land use/buildings → residential/commercial/dark zones
@@ -76,6 +106,7 @@ src/streets_at_night/
     scene.py                # Scene facade — road_segments + zones + lights + camera + spatial index
     spatial_index.py        # SpatialIndex — uniform grid, 500m cells, O(1) insert/query
     ground_tiles.py         # Tile-based ground color cache for the export ground pass
+    scene_cache.py          # Disk cache for built Scene content, keyed on scene-determining inputs
   placement/
     scene_builder.py        # build_scene / populate_lights — orchestrates all placers into a Scene
     streetlight_placer.py   # Place streetlights along road segments using fixture profiles
@@ -98,6 +129,8 @@ src/streets_at_night/
     illumination_pass.py      # render_illumination — world-space ground light pools, raycast-sampled
     light_pass.py             # render_lights_preview / render_lights_export — cores + glow halos
     building_pass.py          # Building mass render — extruded walls/roofs + lit windows (additive linear)
+    window_table.py           # WindowTable — per-building/per-floor window values from [windows]; per-window draws
+    window_hash.py            # numpy port of the WGSL PCG window hash (CPU and GPU draw the same windows)
     atmosphere_pass.py        # render_atmosphere — horizon glow + depth-based airlight veil
     compositor.py             # render_composite — stars, vignette, exposure, tone-map, sRGB encode
     heat_haze.py               # HeatHaze — multi-layer Kolmogorov phase-screen distortion (torch/MPS)
@@ -117,7 +150,7 @@ src/streets_at_night/
     widgets/
       file_picker.py           # FilePickerRow — text entry + browse dialog
       labeled_entry.py         # LabeledEntry — label + text entry row
-  gpu/                         # wgpu renderer — currently the `tune` scene; grows into the city renderer
+  gpu/                         # wgpu renderers: the `tune` scene and the city renderer (`studio`, `render --gpu`)
     orbit_camera.py            # OrbitCamera — orbit/pan/zoom around a ground pivot → camera.Camera
     tuning_scene.py            # build_tuning_scene — road, shop, car, person, poles; lights via real factories
     gpu_scene.py               # Pack geometry/pool lights/sprites/uniforms into float32 arrays for upload
@@ -125,7 +158,18 @@ src/streets_at_night/
     tuning_view.py             # TuningView — scene + renderer glue (window and headless renders)
     field_editor.py            # imgui slider rows for a LightKind (reuses devmode field_meta/light_catalog)
     tune_app.py                # run_tune — glfw window, imgui panel, input, Save
-    shaders/*.wgsl             # common, illumination (falloff ports), geometry, sprites, composite
+    city_buffers.py            # Scene + Terrain → static GPU arrays (zone map triangles, road segments + cell grid, walls + per-wall records on the ground, roofs)
+    city_frame.py              # City per-frame uniform block + CPU-identical star positions
+    city_renderer.py           # CityRenderer — terrain (painted ground + roads), surfaces (+procedural windows), pool decals, sprites, window blur, composite
+    city_view.py               # CityView — scene on its terrain + LightTable + WindowTable + renderer glue (window and offscreen export)
+    light_table.py             # LightTable — every light as arrays + its random draws; vectorized re-evaluation from config
+    window_buffers.py          # WindowTable -> per-building and per-floor storage buffers for city_buildings.wgsl
+    studio_spec.py             # Studio settings sections (one menu item each; category > group > title, incl. "All pools" masters), fields, tooltips, work tags
+    studio_controls.py         # imgui widgets per control kind; read_values / apply_edit (master semantics)
+    studio_app.py              # run_studio — window, menu bar (File/Edit/settings/View/Window), panels, status bar, edit routing + undo, background jobs, Save/Save As/Export
+    studio_menus.py            # Studio's menu catalog: spec sections + window inspector panels as PanelEntries
+    ui/                        # App-agnostic editor UI: widgets, inspector (dataclass + UiMeta -> rows, revert), registry (PanelEntry: menu path + draw + revert), popouts (menus + panel windows + Revert), history (undo), save_dialog (native Save As)
+    shaders/*.wgsl             # tune: common, illumination, geometry, sprites, composite; shared: pool_falloff; city: city_* (terrain, buildings, decals, post)
   devmode/
     synthetic_scene.py        # Builds the 12-row synthetic ENU test scene (incl. a Houses row of buildings and two parking-lot cluster rows)
     real_scene.py              # Loads a clipped strip of real OSM road data for devmode
@@ -136,6 +180,8 @@ src/streets_at_night/
     render_helpers.py          # should_render_full / build_render_passes / render_devmode_scene (was in cmd_devmode)
     widget_sync.py             # Paired slider/entry/toggle update handlers used by the Devmode tab
     minimap.py                 # Top-down minimap overlay for the devmode scene
+    color_swatch.py            # Color-preview swatches beside hex entries; click opens a picker
+    scale_marker_pass.py       # Render pass drawing a car-length scale line at each synthetic row start
     panel_sections.py          # build_atmosphere_section + build_devmode_camera_section (light-section builders removed in change 09)
     slider_registry.py         # Maps pygame-gui slider widgets to SceneConfig field paths
     config_bridge.py           # Two-way sync between SceneConfig and slider widget values
@@ -150,11 +196,12 @@ tests/
 
 **Data flow (render):**
 
-```
+```text
 main.py:main()
   -> load_config(toml_path)                      # TOML → SceneConfig
   -> cmd_render(config, quality, ...)
-       -> _load_scene(config, quality, cache_dir)
+       -> scene_loader.load_scene(config, quality, cache_dir, use_scene_cache)
+            |-- compute_scene_cache_key / load_scene_content   # hit: rebuild Scene from cached content, skip the rest
             |-- load_roads/land_use/buildings(bbox, cache_dir)  # osmnx download or .gpkg cache
             |-- classify_roads(roads_raw)          # highway tag → RoadType column
             |-- create_transformer(origin_lat/lon) # pyproj UTM transformer (zone from origin)
@@ -165,6 +212,7 @@ main.py:main()
                  |-- _build_buildings_if_configured() # OSM footprints + residential lots → Building list
                  |-- scene.build_spatial_index()   # uniform grid, 500m cells
                  `-- populate_lights()             # streetlight/car/commercial placers → scene lights
+       -> [--gpu] _render_gpu: CityView(scene, config).render_image(scene.camera, size) -> save; return
        -> get_export_passes(cache_dir, no_lights, quality_preset)
        -> render_scene_frame_with_progress(scene, PillowBackend, passes)
             |-- render_ground_export      # sky/ground fill, tiled per-zone colors
@@ -179,7 +227,7 @@ main.py:main()
 
 **Data flow (animate --record):**
 
-```
+```text
 cmd_animate_record(args, config, heat_haze_cfg)
   |-- _load_animate_base_frame(image_path, w, h)   # load + resize a pre-rendered PNG/TIFF
   |-- _build_animate_haze(config, ...)             # build Camera, compute_depth_map, construct HeatHaze
@@ -210,28 +258,28 @@ cmd_animate_record(args, config, heat_haze_cfg)
 
 **Runtime dependencies:**
 
-| Package     | Constraint | Purpose                                    |
-|-------------|------------|--------------------------------------------|
-| osmnx       | >=1.9      | Download OSM road/building/land use data   |
-| geopandas   | >=0.14     | GeoDataFrame for spatial data              |
-| shapely     | >=2.0      | Geometry operations on OSM features        |
-| numpy       | >=1.26     | Array math, vectorized raycast             |
-| matplotlib  | >=3.8      | Verification plot rendering                |
-| pyproj      | >=3.6      | WGS84 ↔ UTM coordinate transformation     |
-| tomli-w     | >=1.0      | TOML writing (config round-trip, devmode save) |
-| pygame      | >=2.5      | Interactive preview/devmode window + input |
-| pygame-gui  | >=0.6      | Devmode control panel widgets              |
-| Pillow      | >=10.0     | Flat map generation, warp output, export   |
-| torch       | >=2.1      | MPS/CPU-accelerated heat-haze frame warping (`grid_sample`) |
-| imageio[ffmpeg] | >=2.34 | MP4 encoding for `animate --record`        |
-| wgpu        | >=0.32     | GPU rendering (Metal) for `tune`           |
-| rendercanvas, glfw | >=2.7, >=2.11 | Window + event loop for `tune`  |
-| imgui-bundle | >=1.92.0,<1.92.900 | `tune` control panel. Capped: 1.92.900 dropped `ImDrawData.cmd_lists_count`, which wgpu 0.32's imgui backend uses |
+| Package | Constraint | Purpose |
+| --- | --- | --- |
+| osmnx | >=1.9 | Download OSM road/building/land use data |
+| geopandas | >=0.14 | GeoDataFrame for spatial data |
+| shapely | >=2.0 | Geometry operations on OSM features |
+| numpy | >=1.26 | Array math, vectorized raycast |
+| matplotlib | >=3.8 | Verification plot rendering |
+| pyproj | >=3.6 | WGS84 ↔ UTM coordinate transformation |
+| tomli-w | >=1.0 | TOML writing (config round-trip, devmode/tune/studio save) |
+| pygame | >=2.5 | Interactive preview/devmode window + input |
+| pygame-gui | >=0.6 | Devmode control panel widgets |
+| Pillow | >=10.0 | Flat map generation, warp output, export |
+| torch | >=2.1 | MPS/CPU-accelerated heat-haze frame warping (`grid_sample`) |
+| imageio[ffmpeg] | >=2.34 | MP4 encoding for `animate --record` |
+| wgpu | >=0.32 | GPU rendering (Metal) for `tune`, `studio`, `render --gpu` |
+| rendercanvas, glfw | >=2.7.2, >=2.11 | Window + event loop for `tune` and `studio` |
+| imgui-bundle | >=1.92.0,<1.92.900 | `tune`/`studio` control panels. Capped: 1.92.900 dropped `ImDrawData.cmd_lists_count`, which wgpu 0.32's imgui backend uses |
 
 **Dev dependencies:**
 
-| Package | Constraint | Purpose    |
-|---------|------------|------------|
-| pytest  | >=7.0      | Test runner|
+| Package | Constraint | Purpose |
+| --- | --- | --- |
+| pytest | >=7.0 | Test runner |
 
 **Test patterns**: pytest with `unittest.mock`. Fixtures at file top. Naming: `test_method_scenario_behavior`. One file per source module. `spec=True` on mocks. `MagicMock()` for Scene (no spec). Tests prefixed with `# Radical`.

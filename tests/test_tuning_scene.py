@@ -1,6 +1,8 @@
 # Radical
 """Tests for streets_at_night.gpu.tuning_scene."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -12,6 +14,7 @@ from streets_at_night.gpu.tuning_scene import (
     PERSON_SIZE_M,
     POLE_COUNT,
     build_tuning_scene,
+    get_shop_window_style,
 )
 from streets_at_night.models.illumination import BeamIllumination, DirectionalConeIllumination
 
@@ -136,3 +139,26 @@ def test_build_tuning_scene_one_pole_box_per_pole(config, highway_profile):
 
     # Assert — poles stay standing even with road lights off
     assert len(scene.boxes) == 2 + POLE_COUNT
+
+
+def test_get_shop_window_style_default_is_commercial(config):
+    """tune's Building tab edits the style the shop draws with."""
+    # Act
+    style = get_shop_window_style(config.windows)
+
+    # Assert
+    assert style == "commercial"
+
+
+def test_get_shop_window_style_follows_a_new_height_band(config):
+    """A sub-style that covers the 6 m shop takes over, so tune must follow it."""
+    # Arrange
+    config.windows.styles["commercial_low"] = dataclasses.replace(
+        config.windows.styles["commercial"], min_height_m=5.0
+    )
+
+    # Act
+    style = get_shop_window_style(config.windows)
+
+    # Assert
+    assert style == "commercial_low"

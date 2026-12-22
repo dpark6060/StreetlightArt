@@ -1,11 +1,28 @@
 """Universal light source data model consumed by the renderer."""
 
 import typing as t
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from .illumination import IlluminationModel
+
+
+@dataclass(frozen=True)
+class LightTag:
+    """Where a light came from, so its config can be re-applied without re-placing it.
+
+    Attributes:
+        kind: "streetlight", "parking", "sign", or "storefront". Car lights
+            are untagged; they are reached through Scene.car_pairs.
+        group: Streetlight pool group: the StreetLightConfig attribute name
+            (e.g. "highway", "residential").
+        pool: Index into that group's pool-entry list, or -1.
+    """
+
+    kind: str
+    group: str = ""
+    pool: int = -1
 
 
 @dataclass
@@ -39,6 +56,7 @@ class LightSource:
             only — the light passes draw no core dot or glow halo for it.
             Used by illumination-carrier lights such as the per-car
             headlight cone.
+        tag: Provenance used by the GPU light table (see LightTag).
     """
 
     position: np.ndarray
@@ -49,3 +67,4 @@ class LightSource:
     illumination_intensity: float
     illumination: IlluminationModel = None
     emits_core: bool = True
+    tag: t.Optional[LightTag] = field(default=None, compare=False)

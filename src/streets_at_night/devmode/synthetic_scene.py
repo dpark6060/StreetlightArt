@@ -273,13 +273,14 @@ def _create_scene(
 # houses that get exactly one fallback row; a retail block on the global
 # (sparse) lit fraction for contrast with the residential fraction; and
 # apartment towers with multiple window rows. Cycled along the row by index.
-_BUILDING_TEMPLATES: t.List[t.Tuple[float, float, float, str]] = [
-    (12.0, 10.0, 4.5, "house"),
-    (24.0, 16.0, 14.0, "apartments"),
-    (10.0, 8.0, 2.4, "house"),
-    (16.0, 12.0, 6.5, "retail"),
-    (14.0, 11.0, 4.5, "house"),
-    (28.0, 18.0, 22.0, "apartments"),
+# (width, depth, height, OSM kind, zone class)
+_BUILDING_TEMPLATES: t.List[t.Tuple[float, float, float, str, str]] = [
+    (12.0, 10.0, 4.5, "house", "residential"),
+    (24.0, 16.0, 14.0, "apartments", "residential"),
+    (10.0, 8.0, 2.4, "house", "residential"),
+    (16.0, 12.0, 6.5, "retail", "commercial"),
+    (14.0, 11.0, 4.5, "house", "residential"),
+    (28.0, 18.0, 22.0, "apartments", "residential"),
 ]
 
 # Spacing between building footprint centers along the Houses row (meters).
@@ -313,10 +314,15 @@ def _build_synthetic_buildings(config: SceneConfig) -> t.List[Building]:
     seed = 0
     x = _BUILDING_SPACING
     while x < _ROW_X_END:
-        width, depth, height, kind = _BUILDING_TEMPLATES[seed % len(_BUILDING_TEMPLATES)]
+        width, depth, height, kind, zone_class = _BUILDING_TEMPLATES[
+            seed % len(_BUILDING_TEMPLATES)
+        ]
         footprint = _rect_footprint_ccw(x, y, width, depth)
         buildings.append(
-            Building(footprint=footprint, height=height, building_kind=kind, window_seed=seed)
+            Building(
+                footprint=footprint, height=height, building_kind=kind, window_seed=seed,
+                zone_class=zone_class,
+            )
         )
         seed += 1
         x += _BUILDING_SPACING
@@ -445,6 +451,7 @@ def _pick_first_real_profile(
     """
     rt_attr = {
         RoadType.HIGHWAY: "highway",
+        RoadType.HIGHWAY_RAMP: "highway_ramp",
         RoadType.MAJOR_ROAD: "major_road",
         RoadType.COLLECTOR: "collector",
         RoadType.RESIDENTIAL: "residential",
@@ -453,9 +460,11 @@ def _pick_first_real_profile(
     }[road_type]
     shift = config.lights.streetlights.color_temp_shift_k
     entries = getattr(config.lights.streetlights, rt_attr)
-    for entry in entries:
+    for index, entry in enumerate(entries):
         if entry.profile is not None:
-            return config_to_fixture_profile(entry.profile, rng, shift)
+            profile = config_to_fixture_profile(entry.profile, rng, shift)
+            profile.pool_index = index
+            return profile
     return None
 
 

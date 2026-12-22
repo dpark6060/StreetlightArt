@@ -201,3 +201,28 @@ def test_directional_cone_is_dark_behind_apex(config, camera, lights):
     )
     assert hdr[row, col].max() == pytest.approx(0.0, abs=1e-6)
     assert hdr.max() > 0.1
+
+
+def test_sprite_with_off_screen_center_still_draws_its_glow(config, camera):
+    # Arrange — a light a little past the right edge of the view, big glow
+    from streets_at_night.gpu.gpu_scene import pack_sprites
+
+    light = LightSource(
+        position=np.array([48.0, 0.0, 5.0]), color=(255, 255, 255), brightness=1.0,
+        size=0.3, glow_radius=8.0, illumination_intensity=0.0, illumination=None,
+    )
+    renderer = TuningRenderer(_DEVICE, "rgba8unorm")
+    renderer.set_geometry(_ground_vertices(), np.zeros((0, VERTEX_FLOATS), np.float32))
+    uniforms = pack_frame_uniforms(camera, *_SIZE, config, 0, 1.0, encode_srgb=True)
+    pools = np.zeros((1, 16), np.float32)
+
+    # Act
+    renderer.render_offscreen(
+        uniforms, pools, pack_sprites([light], camera, _SIZE[0], config), _BLACK, _SIZE
+    )
+    hdr = renderer.read_hdr()
+
+    # Assert — center is off screen, glow lights the right edge
+    ground = _pixel_ground_points(camera, *_SIZE)
+    assert ground[..., 0].max() < 48.0
+    assert hdr[:, -1].max() > 0.0

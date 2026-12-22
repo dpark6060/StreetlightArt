@@ -51,18 +51,19 @@ fn vs_sprite(
         return out;
     }
     let ndc = clip.xyz / clip.w;
-    // Like the CPU pass, lights whose center is off screen are skipped.
-    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
-        out.clip = hidden();
-        return out;
-    }
-    let center_px = vec2<i32>(
-        i32((ndc.x + 1.0) * 0.5 * frame.viewport.x),
-        i32((1.0 - ndc.y) * 0.5 * frame.viewport.y),
-    );
-    if (ndc.z > textureLoad(scene_depth, center_px, 0)) {
-        out.clip = hidden();
-        return out;
+    // A light whose center is off screen still draws: its glow can spill into
+    // the frame (the rasterizer clips the rest). Occlusion can only be tested
+    // when the center pixel exists, so off-screen lights are never occluded.
+    let on_screen = abs(ndc.x) <= 1.0 && abs(ndc.y) <= 1.0;
+    if (on_screen) {
+        let center_px = vec2<i32>(
+            min(i32((ndc.x + 1.0) * 0.5 * frame.viewport.x), i32(frame.viewport.x) - 1),
+            min(i32((1.0 - ndc.y) * 0.5 * frame.viewport.y), i32(frame.viewport.y) - 1),
+        );
+        if (ndc.z > textureLoad(scene_depth, center_px, 0)) {
+            out.clip = hidden();
+            return out;
+        }
     }
 
     var extent = floor(color_core.w) + 2.0;

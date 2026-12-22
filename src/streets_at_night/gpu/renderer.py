@@ -255,7 +255,7 @@ class TuningRenderer:
         """Compile the WGSL modules and create the four render pipelines."""
         device = self._device
         geometry = device.create_shader_module(
-            code=_load_shader("common.wgsl", "illumination.wgsl", "geometry.wgsl")
+            code=_load_shader("common.wgsl", "pool_falloff.wgsl", "illumination.wgsl", "geometry.wgsl")
         )
         sprites = device.create_shader_module(code=_load_shader("common.wgsl", "sprites.wgsl"))
         composite = device.create_shader_module(code=_load_shader("common.wgsl", "composite.wgsl"))

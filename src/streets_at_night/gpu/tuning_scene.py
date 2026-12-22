@@ -16,7 +16,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..config.schema import CommercialLightConfig, FixtureProfileConfig, SceneConfig
+from ..config.schema import (
+    CommercialLightConfig,
+    FixtureProfileConfig,
+    SceneConfig,
+    WindowConfig,
+)
 from ..models.building import Building
 from ..models.car import CarLightPair
 from ..models.commercial import (
@@ -28,6 +33,7 @@ from ..models.light_source import LightSource
 from ..models.road_types import RoadType
 from ..models.streetlight import StreetLight, config_to_fixture_profile
 from ..rendering.building_pass import LitWindow, get_lit_windows
+from ..rendering.window_table import BuildingKeys, build_window_table
 from ..utils.colors import hex_to_rgb
 
 # Road: one east-west strip, two 5 m lanes, south edge on y = 0.
@@ -133,12 +139,7 @@ def build_tuning_scene(
     """
     rng = random.Random(config.seed)
     pole_lights, pole_boxes = _build_poles(config, pole_fixture, rng)
-    building = Building(
-        footprint=_BUILDING_FOOTPRINT.copy(),
-        height=_BUILDING_HEIGHT_M,
-        building_kind=_BUILDING_KIND,
-        window_seed=_BUILDING_WINDOW_SEED,
-    )
+    building = _build_shop()
 
     lights: t.List[LightSource] = []
     if road_lights:
@@ -147,8 +148,8 @@ def build_tuning_scene(
     windows: t.List[LitWindow] = []
     if building_lights:
         lights.extend(_build_facade_lights(config.lights.commercial, rng))
-        if config.buildings is not None:
-            windows = get_lit_windows(building, config.buildings)
+        if config.windows is not None:
+            windows = get_lit_windows(building, config.windows)
 
     colors = config.zones.colors
     return TuningScene(
@@ -158,6 +159,23 @@ def build_tuning_scene(
         building=building,
         lights=lights,
         windows=windows,
+    )
+
+
+def get_shop_window_style(windows: WindowConfig) -> str:
+    """Name of the window style the shop's windows use."""
+    table = build_window_table(BuildingKeys.from_buildings([_build_shop()]), windows)
+    return table.style_names[table.style_index[0]]
+
+
+def _build_shop() -> Building:
+    """The scene's one building: a small commercial shop."""
+    return Building(
+        footprint=_BUILDING_FOOTPRINT.copy(),
+        height=_BUILDING_HEIGHT_M,
+        building_kind=_BUILDING_KIND,
+        window_seed=_BUILDING_WINDOW_SEED,
+        zone_class="commercial",
     )
 
 

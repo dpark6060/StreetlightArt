@@ -537,14 +537,14 @@ def compute_pool_peak(
     if isinstance(light.illumination, BeamIllumination):
         # Illuminance under a lamp goes as I / h^2: a shorter pole gives a
         # smaller but brighter pool, so total light depends on intensity alone.
-        peak *= (_REFERENCE_POLE_HEIGHT_M / float(light.position[2])) ** 2
+        peak *= (REFERENCE_POLE_HEIGHT_M / float(light.position[2])) ** 2
     return peak
 
 
 # Pole height (m) at which a physical pool's peak equals its authored
 # intensity. Shorter poles peak brighter by (ref / h)^2, taller ones dimmer.
 # Set to a typical highway pole so tuned highway pools keep their look.
-_REFERENCE_POLE_HEIGHT_M: float = 13.5
+REFERENCE_POLE_HEIGHT_M: float = 13.5
 
 # Minimum fraction of the beam radius over which the pool edge fades to zero.
 _CUTOFF_EDGE_SOFTNESS: float = 0.15

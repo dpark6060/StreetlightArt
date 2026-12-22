@@ -1,6 +1,7 @@
 # Radical
 """Unit tests for streets_at_night.rendering.building_pass."""
 
+import dataclasses
 import math
 from unittest import mock
 
@@ -8,25 +9,39 @@ import numpy as np
 import pytest
 
 from streets_at_night.camera.camera import create_camera
-from streets_at_night.config.schema import BuildingConfig
+from streets_at_night.config.schema import (
+    BuildingConfig,
+    FloatRange,
+    KelvinRange,
+    WindowConfig,
+    WindowStyle,
+)
 from streets_at_night.models.building import Building
 from streets_at_night.rendering.building_pass import (
     FacingWall,
-    WindowCell,
     _accumulate_building_windows,
     _accumulate_subpixel_window,
+    _accumulate_window_cell,
+    _blur_building_windows,
     _get_facing_walls,
-    _get_lit_fraction,
     _get_outward_normal,
-    _get_window_col_count,
+    _get_quad_area_px,
     _get_window_extinction,
-    _get_window_row_count,
     _is_below_pixel_threshold,
     _is_wall_facing_camera,
     _is_window_subpixel,
     _project_window,
     build_window_grid,
+    get_all_walls,
+    get_lit_windows,
+    get_window_glow_fade,
+    get_window_glow_px,
     render_buildings,
+)
+from streets_at_night.rendering.window_table import (
+    BuildingKeys,
+    WindowTable,
+    build_window_table,
 )
 
 
@@ -48,27 +63,97 @@ def building_config() -> BuildingConfig:
         floor_height_m=3.2,
         height_jitter=0.0,
         building_max_distance_m=12000.0,
-        window_max_distance_m=6000.0,
         wall_color="#0B0A09",
         roof_color="#080807",
         face_shade_strength=0.2,
-        window_lit_fraction=0.12,
-        window_lit_fraction_residential=0.4,
-        window_width_m=1.4,
-        window_height_m=1.1,
-        window_pitch_m=2.4,
-        window_side_margin_m=0.8,
-        window_sill_margin_m=0.9,
-        window_roof_margin_m=0.6,
-        window_color_temp_min_k=1900.0,
-        window_color_temp_max_k=5500.0,
-        window_saturation=0.85,
-        window_brightness_min=0.15,
-        window_brightness_max=0.5,
-        window_glow_px=0.0,
-        window_extinction_strength=1.0,
         height_defaults={"default": 5.0},
     )
+
+
+def _fixed(value: float) -> FloatRange:
+    """A range with no spread, so every building picks exactly ``value``.
+
+    Args:
+        value: The one value.
+
+    Returns:
+        FloatRange: [value, value].
+    """
+    return FloatRange(value, value)
+
+
+@pytest.fixture
+def window_config() -> WindowConfig:
+    """Window config whose styles have fixed sizes, so grids are hand-computable.
+
+    Floor 3.2 m, window 1.4 x 1.1 m, pitch 2.4 m, margins side 0.8 / sill 0.9 /
+    roof 0.6, no floor grouping, glow off.
+    """
+    commercial = WindowStyle(
+        base="commercial", min_height_m=0.0, floor_height_m=_fixed(3.2),
+        width_m=_fixed(1.4), height_m=_fixed(1.1), pitch_m=_fixed(2.4),
+        side_margin_m=_fixed(0.8), sill_margin_m=_fixed(0.9), roof_margin_m=_fixed(0.6),
+        lit_fraction=0.12, floor_lit_correlation=0.0,
+        color_temp_k=KelvinRange(1900.0, 5500.0), building_color_spread_k=5000.0,
+        floor_grouping=False, floor_run_floors=_fixed(1.0), window_color_jitter_k=0.0,
+        saturation=0.85, brightness=FloatRange(0.15, 0.5),
+    )
+    return WindowConfig(
+        glow_m=0.0, glow_fade_px=FloatRange(4.0, 12.0), extinction_strength=1.0,
+        max_distance_m=6000.0,
+        styles={
+            "commercial": commercial,
+            "residential": dataclasses.replace(commercial, base="residential"),
+        },
+    )
+
+
+def _get_table(building: Building, window_config: WindowConfig) -> WindowTable:
+    """Window table over one building.
+
+    Args:
+        building: The building.
+        window_config: Window config.
+
+    Returns:
+        WindowTable: Table where the building is index 0.
+    """
+    return build_window_table(BuildingKeys.from_buildings([building]), window_config)
+
+
+def _make_building(footprint: np.ndarray, height: float) -> Building:
+    """A commercial building with window seed 1.
+
+    Args:
+        footprint: (N, 2) CCW footprint.
+        height: Height in meters.
+
+    Returns:
+        Building: The building.
+    """
+    return Building(
+        footprint=footprint, height=height, building_kind="retail", window_seed=1,
+        zone_class="commercial",
+    )
+
+
+def _make_scene(building_config, window_config, buildings) -> mock.MagicMock:
+    """A mock Scene serving the given buildings with the given configs.
+
+    Args:
+        building_config: [buildings] config.
+        window_config: [windows] config (None for no windows).
+        buildings: Buildings returned by the spatial query.
+
+    Returns:
+        mock.MagicMock: The scene.
+    """
+    scene = mock.MagicMock()
+    scene.config.buildings = building_config
+    scene.config.windows = window_config
+    scene.config.atmosphere.falloff_distance = 8000.0
+    scene.get_buildings_in_rect.return_value = buildings
+    return scene
 
 
 @pytest.fixture
@@ -221,16 +306,11 @@ def test_render_buildings_returns_zero_when_no_candidates_in_view(
 # ---------------------------------------------------------------------------
 
 def test_render_buildings_draws_roof_and_walls_for_visible_building(
-    overhead_camera, mock_backend, building_config, unit_square_footprint
+    overhead_camera, mock_backend, building_config, window_config, unit_square_footprint
 ):
     # Arrange
-    building = Building(
-        footprint=unit_square_footprint, height=6.0, building_kind="retail", window_seed=1
-    )
-    scene = mock.MagicMock()
-    scene.config.buildings = building_config
-    scene.config.atmosphere.falloff_distance = 8000.0
-    scene.get_buildings_in_rect.return_value = [building]
+    building = _make_building(unit_square_footprint, 6.0)
+    scene = _make_scene(building_config, window_config, [building])
 
     # Act
     stats = render_buildings(scene, overhead_camera, mock_backend)
@@ -248,9 +328,7 @@ def test_render_buildings_drops_buildings_beyond_max_distance(
     far_footprint = np.array(
         [[20000.0, 20000.0], [20010.0, 20000.0], [20010.0, 20010.0], [20000.0, 20010.0]]
     )
-    building = Building(
-        footprint=far_footprint, height=6.0, building_kind="retail", window_seed=1
-    )
+    building = _make_building(far_footprint, 6.0)
     scene = mock.MagicMock()
     scene.config.buildings = building_config
     scene.get_buildings_in_rect.return_value = [building]
@@ -261,6 +339,22 @@ def test_render_buildings_drops_buildings_beyond_max_distance(
     # Assert
     assert stats == {"buildings_drawn": 0}
     mock_backend.draw_polygon.assert_not_called()
+
+
+def test_render_buildings_without_window_config_draws_mass_but_no_windows(
+    overhead_camera, mock_backend, building_config, unit_square_footprint
+):
+    """A config with buildings but no [windows] still draws the buildings."""
+    # Arrange
+    building = _make_building(unit_square_footprint, 6.0)
+    scene = _make_scene(building_config, None, [building])
+
+    # Act
+    stats = render_buildings(scene, overhead_camera, mock_backend)
+
+    # Assert
+    assert stats == {"buildings_drawn": 1}
+    mock_backend.add_linear.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -276,40 +370,59 @@ def south_wall_edge() -> tuple:
     return p0, p1, normal
 
 
-def test_build_window_grid_returns_expected_cell_count(south_wall_edge, building_config):
-    # Arrange — 6m tall building, 10m wide wall, default margins/pitch
+def _get_grid_table(height: float, window_config: WindowConfig) -> WindowTable:
+    """Window table for one commercial building of the given height.
+
+    Args:
+        height: Building height in meters.
+        window_config: Window config.
+
+    Returns:
+        WindowTable: Table where the building is index 0.
+    """
+    square = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]])
+    return _get_table(_make_building(square, height), window_config)
+
+
+def test_build_window_grid_returns_expected_cell_count(south_wall_edge, window_config):
+    # Arrange — 6m tall building, 10m wide wall, fixed margins/pitch
     p0, p1, normal = south_wall_edge
+    table = _get_grid_table(6.0, window_config)
 
     # Act
-    cells = build_window_grid(p0, p1, 6.0, normal, edge_index=2, window_seed=7, config=building_config)
+    cells = build_window_grid(p0, p1, normal, table, 0)
 
     # Assert — usable height 4.5m / 3.2m floor height -> 1 row;
     # usable width 8.4m / 2.4m pitch -> 3 columns
     assert len(cells) == 3
 
 
-def test_build_window_grid_rng_keys_carry_seed_edge_row_col(south_wall_edge, building_config):
-    # Arrange
+def test_build_window_grid_cells_carry_row_and_column(south_wall_edge, window_config):
+    """Row and column key each window's draws, so they must be its grid position."""
+    # Arrange — 10m building: 2 rows of 3
     p0, p1, normal = south_wall_edge
+    table = _get_grid_table(10.0, window_config)
 
     # Act
-    cells = build_window_grid(p0, p1, 6.0, normal, edge_index=2, window_seed=7, config=building_config)
+    cells = build_window_grid(p0, p1, normal, table, 0)
 
-    # Assert — each cell's key is (window_seed, edge_index, row, col), unique per cell
-    keys = [cell.rng_key for cell in cells]
-    assert keys == [(7, 2, 0, 0), (7, 2, 0, 1), (7, 2, 0, 2)]
+    # Assert
+    assert [(cell.row, cell.col) for cell in cells] == [
+        (0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2),
+    ]
 
 
 def test_build_window_grid_first_cell_corners_match_expected_position(
-    south_wall_edge, building_config
+    south_wall_edge, window_config
 ):
-    # Arrange — hand-computed expected center for row 0, col 0 (see plan math):
+    # Arrange — hand-computed expected center for row 0, col 0:
     # row center z = 0.9 + (4.5 - 3.2)/2 + 3.2*0.5 = 3.15
     # col offset   = 0.8 + (8.4 - 7.2)/2 + 2.4*0.5 = 2.6
     p0, p1, normal = south_wall_edge
+    table = _get_grid_table(6.0, window_config)
 
     # Act
-    cells = build_window_grid(p0, p1, 6.0, normal, edge_index=0, window_seed=1, config=building_config)
+    cells = build_window_grid(p0, p1, normal, table, 0)
     first = cells[0]
 
     # Assert — bottom-left, bottom-right, top-right, top-left, inset 0.05m along normal
@@ -323,72 +436,41 @@ def test_build_window_grid_first_cell_corners_match_expected_position(
         assert np.allclose(actual_corner, expected_corner)
 
 
-def test_build_window_grid_returns_empty_when_wall_too_short_for_a_column(building_config):
+def test_build_window_grid_returns_empty_when_wall_too_short_for_a_column(window_config):
     # Arrange — 1m wide wall: usable width 1 - 1.6 = negative
     p0 = np.array([0.0, 0.0])
     p1 = np.array([1.0, 0.0])
     normal = np.array([0.0, -1.0])
+    table = _get_grid_table(6.0, window_config)
 
     # Act
-    cells = build_window_grid(p0, p1, 6.0, normal, edge_index=0, window_seed=1, config=building_config)
+    cells = build_window_grid(p0, p1, normal, table, 0)
 
     # Assert
     assert cells == []
 
 
 def test_build_window_grid_returns_empty_when_building_too_short_for_a_row(
-    south_wall_edge, building_config
+    south_wall_edge, window_config
 ):
     # Arrange — 1m tall building: usable height 1 - 1.5 = negative
     p0, p1, normal = south_wall_edge
+    table = _get_grid_table(1.0, window_config)
 
     # Act
-    cells = build_window_grid(p0, p1, 1.0, normal, edge_index=0, window_seed=1, config=building_config)
+    cells = build_window_grid(p0, p1, normal, table, 0)
 
     # Assert
     assert cells == []
 
 
-def test_get_window_row_count_returns_zero_for_negative_usable_height(building_config):
-    # Act
-    rows = _get_window_row_count(1.0, building_config)
-
-    # Assert
-    assert rows == 0
-
-
-def test_get_window_row_count_returns_fallback_row_for_short_house(building_config):
-    # Act — 4.5m house: usable 3.0m is less than one 3.2m floor, but a 1.1m window fits
-    rows = _get_window_row_count(4.5, building_config)
-
-    # Assert
-    assert rows == 1
-
-
-def test_get_window_row_count_returns_zero_when_no_window_fits(building_config):
-    # Act — 2.0m wall: usable 0.5m is smaller than window_height_m 1.1m
-    rows = _get_window_row_count(2.0, building_config)
-
-    # Assert
-    assert rows == 0
-
-
-def test_get_window_row_count_multi_floor_heights_unaffected_by_fallback(building_config):
-    # Act — 10m building: floor(8.5 / 3.2) = 2 rows, fallback path not involved
-    rows = _get_window_row_count(10.0, building_config)
-
-    # Assert
-    assert rows == 2
-
-
-def test_build_window_grid_short_house_gets_single_centered_row(south_wall_edge, building_config):
-    # Arrange
+def test_build_window_grid_short_house_gets_single_centered_row(south_wall_edge, window_config):
+    # Arrange — 4.5m house on a 10m wall
     p0, p1, normal = south_wall_edge
+    table = _get_grid_table(4.5, window_config)
 
-    # Act — 4.5m house on a 10m wall
-    cells = build_window_grid(
-        p0, p1, 4.5, normal, edge_index=0, window_seed=1, config=building_config
-    )
+    # Act
+    cells = build_window_grid(p0, p1, normal, table, 0)
 
     # Assert — 1 row x 3 cols; row center z = 0.9 + (3.0 - 3.2)/2 + 1.6 = 2.4,
     # so windows span 1.85..2.95, below the 3.9m roofline
@@ -398,23 +480,13 @@ def test_build_window_grid_short_house_gets_single_centered_row(south_wall_edge,
         assert cell.corners[2][2] == pytest.approx(2.95)
 
 
-def test_get_window_col_count_returns_zero_for_negative_usable_width(building_config):
-    # Act
-    cols = _get_window_col_count(1.0, building_config)
-
-    # Assert
-    assert cols == 0
-
-
 # ---------------------------------------------------------------------------
 # _get_facing_walls — reused for both wall drawing and window placement
 # ---------------------------------------------------------------------------
 
 def test_get_facing_walls_returns_only_the_camera_facing_edge(unit_square_footprint):
     # Arrange — camera due south; only the bottom edge (index 0) should face it
-    building = Building(
-        footprint=unit_square_footprint, height=6.0, building_kind="retail", window_seed=1
-    )
+    building = _make_building(unit_square_footprint, 6.0)
     camera = create_camera(
         position=np.array([5.0, -100.0, 50.0]),
         target=np.array([5.0, 5.0, 0.0]),
@@ -430,29 +502,6 @@ def test_get_facing_walls_returns_only_the_camera_facing_edge(unit_square_footpr
     # Assert
     assert [wall.edge_index for wall in facing_walls] == [0]
     assert isinstance(facing_walls[0], FacingWall)
-
-
-# ---------------------------------------------------------------------------
-# _get_lit_fraction — per-building-kind lit fraction selection
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize(
-    "kind,expected",
-    [
-        ("house", 0.4),
-        ("detached", 0.4),
-        ("residential", 0.4),
-        ("apartments", 0.12),
-        ("retail", 0.12),
-        ("yes", 0.12),
-    ],
-)
-def test_get_lit_fraction_selects_fraction_by_building_kind(kind, expected, building_config):
-    # Act
-    fraction = _get_lit_fraction(kind, building_config)
-
-    # Assert
-    assert fraction == expected
 
 
 # ---------------------------------------------------------------------------
@@ -485,18 +534,14 @@ def test_get_window_extinction_nonpositive_falloff_is_one():
 
 @mock.patch("streets_at_night.rendering.building_pass._get_window_extinction")
 def test_render_buildings_passes_3d_distance_to_extinction(
-    mock_extinction, overhead_camera, mock_backend, building_config, unit_square_footprint
+    mock_extinction, overhead_camera, mock_backend, building_config, window_config,
+    unit_square_footprint,
 ):
     # Arrange — building centroid at [5, 5]; camera at [5, -500, 400].
     # XY distance is 505m, but extinction must use the true 3D distance.
     mock_extinction.return_value = 1.0
-    building = Building(
-        footprint=unit_square_footprint, height=6.0, building_kind="retail", window_seed=1
-    )
-    scene = mock.MagicMock()
-    scene.config.buildings = building_config
-    scene.config.atmosphere.falloff_distance = 8000.0
-    scene.get_buildings_in_rect.return_value = [building]
+    building = _make_building(unit_square_footprint, 6.0)
+    scene = _make_scene(building_config, window_config, [building])
     expected_distance_3d = math.hypot(505.0, 400.0)
 
     # Act
@@ -527,7 +572,7 @@ def facing_wall_for_windows() -> FacingWall:
 def window_test_building() -> Building:
     """Return a 6m-tall building whose south wall fits a 1x3 window grid."""
     footprint = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]])
-    return Building(footprint=footprint, height=6.0, building_kind="retail", window_seed=1)
+    return _make_building(footprint, 6.0)
 
 
 @pytest.fixture
@@ -545,17 +590,18 @@ def near_view_and_proj():
 
 
 def test_accumulate_building_windows_zero_emission_when_lit_fraction_zero(
-    window_test_building, facing_wall_for_windows, building_config, near_view_and_proj
+    window_test_building, facing_wall_for_windows, window_config, near_view_and_proj
 ):
     # Arrange
-    building_config.window_lit_fraction = 0.0
+    window_config.styles["commercial"].lit_fraction = 0.0
+    table = _get_table(window_test_building, window_config)
     view_matrix, proj_matrix = near_view_and_proj
     window_buffer = np.zeros((1080, 1920, 3), dtype=np.float32)
 
     # Act
     lit_count = _accumulate_building_windows(
-        window_test_building, [facing_wall_for_windows], 100.0,
-        view_matrix, proj_matrix, 1920, 1080, building_config, window_buffer, 1.0,
+        table, 0, [facing_wall_for_windows], 100.0,
+        view_matrix, proj_matrix, 1920, 1080, window_buffer, 1.0,
     )
 
     # Assert
@@ -564,22 +610,22 @@ def test_accumulate_building_windows_zero_emission_when_lit_fraction_zero(
 
 
 def test_accumulate_building_windows_every_cell_emits_when_lit_fraction_one(
-    window_test_building, facing_wall_for_windows, building_config, near_view_and_proj
+    window_test_building, facing_wall_for_windows, window_config, near_view_and_proj
 ):
     # Arrange
-    building_config.window_lit_fraction = 1.0
+    window_config.styles["commercial"].lit_fraction = 1.0
+    table = _get_table(window_test_building, window_config)
     view_matrix, proj_matrix = near_view_and_proj
     window_buffer = np.zeros((1080, 1920, 3), dtype=np.float32)
     expected_cells = build_window_grid(
-        facing_wall_for_windows.p0, facing_wall_for_windows.p1, window_test_building.height,
-        facing_wall_for_windows.normal, facing_wall_for_windows.edge_index,
-        window_test_building.window_seed, building_config,
+        facing_wall_for_windows.p0, facing_wall_for_windows.p1,
+        facing_wall_for_windows.normal, table, 0,
     )
 
     # Act
     lit_count = _accumulate_building_windows(
-        window_test_building, [facing_wall_for_windows], 100.0,
-        view_matrix, proj_matrix, 1920, 1080, building_config, window_buffer, 1.0,
+        table, 0, [facing_wall_for_windows], 100.0,
+        view_matrix, proj_matrix, 1920, 1080, window_buffer, 1.0,
     )
 
     # Assert — every grid cell was lit, and some emission landed in the buffer
@@ -588,21 +634,22 @@ def test_accumulate_building_windows_every_cell_emits_when_lit_fraction_one(
 
 
 def test_accumulate_building_windows_deterministic_across_repeated_runs(
-    window_test_building, facing_wall_for_windows, building_config, near_view_and_proj
+    window_test_building, facing_wall_for_windows, window_config, near_view_and_proj
 ):
     # Arrange
+    window_config.styles["commercial"].lit_fraction = 0.5
     view_matrix, proj_matrix = near_view_and_proj
 
-    # Act — run twice with fresh buffers
+    # Act — run twice with fresh tables and buffers
     buffer_a = np.zeros((1080, 1920, 3), dtype=np.float32)
     count_a = _accumulate_building_windows(
-        window_test_building, [facing_wall_for_windows], 100.0,
-        view_matrix, proj_matrix, 1920, 1080, building_config, buffer_a, 1.0,
+        _get_table(window_test_building, window_config), 0, [facing_wall_for_windows], 100.0,
+        view_matrix, proj_matrix, 1920, 1080, buffer_a, 1.0,
     )
     buffer_b = np.zeros((1080, 1920, 3), dtype=np.float32)
     count_b = _accumulate_building_windows(
-        window_test_building, [facing_wall_for_windows], 100.0,
-        view_matrix, proj_matrix, 1920, 1080, building_config, buffer_b, 1.0,
+        _get_table(window_test_building, window_config), 0, [facing_wall_for_windows], 100.0,
+        view_matrix, proj_matrix, 1920, 1080, buffer_b, 1.0,
     )
 
     # Assert — identical seeds produce an identical result
@@ -611,17 +658,13 @@ def test_accumulate_building_windows_deterministic_across_repeated_runs(
 
 
 def test_render_buildings_does_not_add_linear_when_lit_fraction_zero(
-    overhead_camera, mock_backend, building_config, unit_square_footprint
+    overhead_camera, mock_backend, building_config, window_config, unit_square_footprint
 ):
     # Arrange
-    building_config.window_lit_fraction = 0.0
-    building = Building(
-        footprint=unit_square_footprint, height=6.0, building_kind="retail", window_seed=1
+    window_config.styles["commercial"].lit_fraction = 0.0
+    scene = _make_scene(
+        building_config, window_config, [_make_building(unit_square_footprint, 6.0)]
     )
-    scene = mock.MagicMock()
-    scene.config.buildings = building_config
-    scene.config.atmosphere.falloff_distance = 8000.0
-    scene.get_buildings_in_rect.return_value = [building]
 
     # Act
     render_buildings(scene, overhead_camera, mock_backend)
@@ -631,17 +674,13 @@ def test_render_buildings_does_not_add_linear_when_lit_fraction_zero(
 
 
 def test_render_buildings_adds_linear_window_buffer_when_lit_fraction_one(
-    overhead_camera, mock_backend, building_config, unit_square_footprint
+    overhead_camera, mock_backend, building_config, window_config, unit_square_footprint
 ):
     # Arrange
-    building_config.window_lit_fraction = 1.0
-    building = Building(
-        footprint=unit_square_footprint, height=6.0, building_kind="retail", window_seed=1
+    window_config.styles["commercial"].lit_fraction = 1.0
+    scene = _make_scene(
+        building_config, window_config, [_make_building(unit_square_footprint, 6.0)]
     )
-    scene = mock.MagicMock()
-    scene.config.buildings = building_config
-    scene.config.atmosphere.falloff_distance = 8000.0
-    scene.get_buildings_in_rect.return_value = [building]
 
     # Act
     render_buildings(scene, overhead_camera, mock_backend)
@@ -677,7 +716,7 @@ def test_accumulate_subpixel_window_adds_energy_at_rounded_pixel():
     buffer = np.zeros((10, 10, 3), dtype=np.float32)
 
     # Act
-    _accumulate_subpixel_window(buffer, cx=4.6, cy=2.2, linear_color=(1.0, 0.5, 0.0), brightness=2.0)
+    _accumulate_subpixel_window(buffer, cx=4.6, cy=2.2, linear_color=(1.0, 0.5, 0.0), energy=2.0)
 
     # Assert — energy lands only at the rounded-to-nearest pixel (5, 2)
     assert np.allclose(buffer[2, 5], [2.0, 1.0, 0.0])
@@ -690,18 +729,19 @@ def test_accumulate_subpixel_window_ignores_points_outside_buffer():
     buffer = np.zeros((10, 10, 3), dtype=np.float32)
 
     # Act
-    _accumulate_subpixel_window(buffer, cx=-5.0, cy=-5.0, linear_color=(1.0, 1.0, 1.0), brightness=1.0)
+    _accumulate_subpixel_window(buffer, cx=-5.0, cy=-5.0, linear_color=(1.0, 1.0, 1.0), energy=1.0)
 
     # Assert — no exception, buffer untouched
     assert np.array_equal(buffer, np.zeros_like(buffer))
 
 
 def test_accumulate_building_windows_uses_subpixel_path_beyond_distance_threshold(
-    window_test_building, facing_wall_for_windows, building_config,
+    window_test_building, facing_wall_for_windows, window_config,
 ):
     # Arrange — a camera far enough away that the projected window quad is
     # sub-pixel, past the forced sub-pixel distance threshold.
-    building_config.window_lit_fraction = 1.0
+    window_config.styles["commercial"].lit_fraction = 1.0
+    table = _get_table(window_test_building, window_config)
     camera = create_camera(
         position=np.array([5.0, -5000.0, 3.0]),
         target=np.array([5.0, 0.0, 3.0]),
@@ -716,8 +756,8 @@ def test_accumulate_building_windows_uses_subpixel_path_beyond_distance_threshol
 
     # Act
     lit_count = _accumulate_building_windows(
-        window_test_building, [facing_wall_for_windows], 5000.0,
-        view_matrix, proj_matrix, 1920, 1080, building_config, window_buffer, 1.0,
+        table, 0, [facing_wall_for_windows], 5000.0,
+        view_matrix, proj_matrix, 1920, 1080, window_buffer, 1.0,
     )
 
     # Assert — windows were lit and energy was added somewhere in the buffer
@@ -725,6 +765,204 @@ def test_accumulate_building_windows_uses_subpixel_path_beyond_distance_threshol
     assert window_buffer.sum() > 0.0
     non_zero_pixels = np.count_nonzero(window_buffer.sum(axis=2))
     assert non_zero_pixels <= lit_count
+
+
+def test_get_quad_area_px_of_axis_aligned_rectangle():
+    # Act
+    area = _get_quad_area_px(np.array([[0.0, 0.0], [0.5, 0.0], [0.5, 0.2], [0.0, 0.2]]))
+
+    # Assert
+    assert area == pytest.approx(0.1)
+
+
+def test_accumulate_window_cell_subpixel_energy_scales_with_projected_area(
+    window_config, near_view_and_proj
+):
+    # Arrange — one forced sub-pixel window; energy must be brightness x area
+    view_matrix, proj_matrix = near_view_and_proj
+    cell = build_window_grid(
+        np.array([0.0, 0.0]), np.array([10.0, 0.0]), np.array([0.0, -1.0]),
+        _get_grid_table(6.0, window_config), 0,
+    )[0]
+    buffer = np.zeros((1080, 1920, 3), dtype=np.float32)
+    color, brightness = (1.0, 0.5, 0.25), 2.0
+    area = _get_quad_area_px(_project_window(cell.corners, view_matrix, proj_matrix, 1920, 1080))
+
+    # Act
+    drawn = _accumulate_window_cell(
+        cell, view_matrix, proj_matrix, 1920, 1080, color, brightness, True, buffer,
+    )
+
+    # Assert
+    assert drawn is True
+    np.testing.assert_allclose(
+        buffer.sum(axis=(0, 1)), np.array(color) * brightness * area, rtol=1e-5
+    )
+
+
+# ---------------------------------------------------------------------------
+# Window glow — radius in meters, projected per building
+# ---------------------------------------------------------------------------
+
+def test_get_window_glow_px_projects_meters_by_distance():
+    # Act
+    glow = get_window_glow_px(glow_m=1.0, distance_m=500.0, focal_length=1000.0, fade=1.0)
+
+    # Assert
+    assert glow == pytest.approx(2.0)
+
+
+def test_get_window_glow_px_drops_glow_under_two_pixels():
+    # Act
+    glow = get_window_glow_px(glow_m=1.0, distance_m=600.0, focal_length=1000.0, fade=1.0)
+
+    # Assert
+    assert glow == 0.0
+
+
+def test_get_window_glow_px_zero_glow_is_zero():
+    # Act
+    glow = get_window_glow_px(glow_m=0.0, distance_m=10.0, focal_length=1000.0, fade=1.0)
+
+    # Assert
+    assert glow == 0.0
+
+
+def test_get_window_glow_px_fade_scales_radius():
+    # Act — 4 px of glow, half faded
+    glow = get_window_glow_px(glow_m=1.0, distance_m=250.0, focal_length=1000.0, fade=0.5)
+
+    # Assert
+    assert glow == pytest.approx(2.0)
+
+
+def test_get_window_glow_px_fade_below_two_pixels_drops_glow():
+    """A faded radius under the cutoff disappears rather than blurring by 1 px."""
+    # Act
+    glow = get_window_glow_px(glow_m=1.0, distance_m=250.0, focal_length=1000.0, fade=0.4)
+
+    # Assert
+    assert glow == 0.0
+
+
+@pytest.mark.parametrize(
+    "window_px,fade_px,expected",
+    [
+        (2.0, (4.0, 12.0), 1.0),
+        (4.0, (4.0, 12.0), 1.0),
+        (8.0, (4.0, 12.0), 0.5),
+        (12.0, (4.0, 12.0), 0.0),
+        (40.0, (4.0, 12.0), 0.0),
+        (5.9, (6.0, 6.0), 1.0),
+        (6.0, (6.0, 6.0), 0.0),
+    ],
+)
+def test_get_window_glow_fade(window_px, fade_px, expected):
+    """Small windows keep their glow; windows resolved on screen stay sharp."""
+    # Act
+    fade = get_window_glow_fade(window_px, FloatRange(*fade_px))
+
+    # Assert
+    assert fade == pytest.approx(expected)
+
+
+def test_render_buildings_close_up_windows_are_not_blurred(
+    mock_backend, building_config, window_config, unit_square_footprint
+):
+    """Windows tens of pixels tall must render sharp even with a big glow set."""
+    # Arrange — 40 m from the south wall: a 1.1 m window is ~45 px tall
+    window_config.styles["commercial"].lit_fraction = 1.0
+    camera = create_camera(
+        position=np.array([5.0, -40.0, 3.0]), target=np.array([5.0, 5.0, 3.0]),
+        fov_deg=60.0, aspect_ratio=16.0 / 9.0, near=1.0, far=5000.0,
+    )
+    scene = _make_scene(
+        building_config, window_config, [_make_building(unit_square_footprint, 6.0)]
+    )
+    render_buildings(scene, camera, mock_backend)
+    sharp = mock_backend.add_linear.call_args[0][0].copy()
+    window_config.glow_m = 3.0
+
+    # Act
+    render_buildings(scene, camera, mock_backend)
+
+    # Assert
+    np.testing.assert_array_equal(mock_backend.add_linear.call_args[0][0], sharp)
+
+
+def test_blur_building_windows_moves_blurred_energy_and_clears_scratch(
+    window_test_building, near_view_and_proj
+):
+    # Arrange — one bright pixel inside the building's screen box
+    view_matrix, proj_matrix = near_view_and_proj
+    scratch = np.zeros((1080, 1920, 3), dtype=np.float32)
+    scratch[540, 960] = 9.0
+    window_buffer = np.zeros_like(scratch)
+
+    # Act
+    _blur_building_windows(
+        window_test_building, view_matrix, proj_matrix, 1920, 1080, 1.0, scratch, window_buffer,
+    )
+
+    # Assert — a 3x3 box of 1.0, energy conserved, scratch emptied
+    np.testing.assert_allclose(window_buffer[539:542, 959:962], 1.0)
+    assert window_buffer.sum() == pytest.approx(27.0)
+    assert not scratch.any()
+
+
+def test_render_buildings_glow_spreads_windows_without_changing_energy(
+    overhead_camera, mock_backend, building_config, window_config, unit_square_footprint
+):
+    # Arrange
+    window_config.styles["commercial"].lit_fraction = 1.0
+    scene = _make_scene(
+        building_config, window_config, [_make_building(unit_square_footprint, 6.0)]
+    )
+
+    # Act
+    render_buildings(scene, overhead_camera, mock_backend)
+    sharp = mock_backend.add_linear.call_args[0][0].copy()
+    window_config.glow_m = 3.0
+    render_buildings(scene, overhead_camera, mock_backend)
+    glowing = mock_backend.add_linear.call_args[0][0]
+
+    # Assert
+    assert np.count_nonzero(glowing.sum(axis=2)) > np.count_nonzero(sharp.sum(axis=2))
+    assert glowing.sum() == pytest.approx(sharp.sum(), rel=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# get_lit_windows — the tune scene's window list
+# ---------------------------------------------------------------------------
+
+def test_get_lit_windows_lit_fraction_one_returns_every_cell_on_every_wall(
+    window_test_building, window_config
+):
+    """Unlike the window pass, tune draws all walls, so every wall's cells count."""
+    # Arrange
+    window_config.styles["commercial"].lit_fraction = 1.0
+    table = _get_table(window_test_building, window_config)
+    expected = sum(
+        len(build_window_grid(wall.p0, wall.p1, wall.normal, table, 0))
+        for wall in get_all_walls(window_test_building)
+    )
+
+    # Act
+    windows = get_lit_windows(window_test_building, window_config)
+
+    # Assert — 4 walls x 1 row x 3 columns
+    assert len(windows) == expected == 12
+
+
+def test_get_lit_windows_lit_fraction_zero_returns_none(window_test_building, window_config):
+    # Arrange
+    window_config.styles["commercial"].lit_fraction = 0.0
+
+    # Act
+    windows = get_lit_windows(window_test_building, window_config)
+
+    # Assert
+    assert windows == []
 
 
 # ---------------------------------------------------------------------------

@@ -8,3 +8,5 @@ __pycache__/
 .DS_Store
 *.gpkg
 Stages/
+# Photos carry GPS EXIF and this repo is public
+reference_photos/

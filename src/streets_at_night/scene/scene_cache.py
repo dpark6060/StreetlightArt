@@ -5,7 +5,7 @@ data (bbox), the ENU origin, the RNG seed, and the ``[lights]``/``[zones]``/
 ``[buildings]`` config sections. The ENU origin is the camera/target lat-lon
 midpoint (see ``config.paths.compute_origin``), so it captures the only part of
 the camera the scene content depends on — camera altitude, FOV, near/far,
-quality, atmosphere, grade, stars, and heat-haze do NOT change scene content and
+quality, atmosphere, grade, stars, windows, and heat-haze do NOT change scene content and
 can be tuned freely without invalidating the cache. That exposure/look tuning
 loop is exactly what this cache accelerates: it turns a ~20-35 s rebuild into a
 ~5 s unpickle.
@@ -32,7 +32,14 @@ from ..config.serde import dataclass_to_dict
 # model shapes) so old pickles are ignored instead of unpickled wrongly.
 # v2: UTM zone is now derived from the origin (was hardcoded 11N), changing
 # every ENU coordinate baked into caches built outside Southern California.
-SCENE_CACHE_VERSION = 2
+# v3: reverse copies of two-way OSM edges dropped; RoadSegment gained oneway,
+# which changes streetlight sides and car directions.
+# v4: motorway/trunk links are their own HIGHWAY_RAMP road type.
+# v5: ramp pole-sharing dedupe removed again.
+# v6: lights carry LightTag provenance for the GPU light table.
+# v7: RoadSegment gained road_key; segments of one road share a fixture pick.
+# v8: Building gained zone_class (residential/commercial) for window styles.
+SCENE_CACHE_VERSION = 8
 
 # Keep at most this many scene pickles (each ~a few hundred MB) — newest kept,
 # older evicted — so tuning across many configs can't grow the cache unbounded.
