@@ -8,9 +8,14 @@ import numpy as np
 import pytest
 
 from streets_at_night.rendering import animate_service
-from streets_at_night.rendering.animate_service import default_video_duration, record_haze
+from streets_at_night.rendering.animate_service import (
+    build_animate_haze,
+    default_video_duration,
+    record_haze,
+)
 
 _MODULE = "streets_at_night.rendering.animate_service"
+_HAZE_MODULE = "streets_at_night.rendering.heat_haze"
 
 
 def _stub_haze() -> mock.Mock:
@@ -70,6 +75,54 @@ def test_record_haze_reports_ascending_fractions(tmp_path):
     # Assert
     assert fractions == [pytest.approx(i / n_frames) for i in range(1, n_frames + 1)]
     assert fractions == sorted(fractions)
+
+
+@pytest.fixture
+def mock_haze_parts():
+    """Patch the terrain load, the depth map and the haze that build_animate_haze combines."""
+    with (
+        mock.patch(f"{_MODULE}.load_terrain", autospec=True) as mock_load_terrain,
+        mock.patch(f"{_HAZE_MODULE}.compute_depth_map", autospec=True) as mock_depth_map,
+        mock.patch(f"{_HAZE_MODULE}.HeatHaze", autospec=True) as mock_haze,
+    ):
+        yield mock_load_terrain, mock_depth_map, mock_haze
+
+
+def test_build_animate_haze_terrain_on_depth_follows_terrain(
+    mock_haze_parts, default_scene_config, tmp_path
+):
+    # Arrange
+    mock_load_terrain, mock_depth_map, mock_haze = mock_haze_parts
+    config = default_scene_config
+    config.terrain.enabled = True
+    frame = np.zeros((2, 4, 3), dtype=np.uint8)
+
+    # Act
+    haze = build_animate_haze(config, config.heat_haze, frame, 4, 2, tmp_path)
+
+    # Assert
+    mock_load_terrain.assert_called_once_with(config, mock.ANY, tmp_path)
+    assert mock_depth_map.call_args.kwargs["terrain"] == mock_load_terrain.return_value
+    mock_haze.return_value.set_depth_map.assert_called_once_with(mock_depth_map.return_value)
+    assert haze == mock_haze.return_value
+
+
+def test_build_animate_haze_terrain_off_loads_no_terrain(
+    mock_haze_parts, default_scene_config, tmp_path
+):
+    """Flat scenes keep the plain z = 0 depth map and never touch elevation data."""
+    # Arrange
+    mock_load_terrain, mock_depth_map, _ = mock_haze_parts
+    config = default_scene_config
+    config.terrain.enabled = False
+    frame = np.zeros((2, 4, 3), dtype=np.uint8)
+
+    # Act
+    build_animate_haze(config, config.heat_haze, frame, 4, 2, tmp_path)
+
+    # Assert
+    mock_load_terrain.assert_not_called()
+    assert mock_depth_map.call_args.kwargs["terrain"] is None
 
 
 @pytest.mark.parametrize(

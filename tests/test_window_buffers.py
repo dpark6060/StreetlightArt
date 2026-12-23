@@ -7,13 +7,14 @@ import numpy as np
 import pytest
 
 from streets_at_night.config.defaults import DEFAULTS
-from streets_at_night.config.schema import SceneConfig
+from streets_at_night.config.schema import FloatRange, SceneConfig
 from streets_at_night.config.serde import dataclass_from_dict
 from streets_at_night.gpu.window_buffers import (
     WINDOW_BUILDING_FLOATS,
     WINDOW_FLOOR_FLOATS,
     pack_window_table,
 )
+from streets_at_night.rendering.building_pass import build_window_grid
 from streets_at_night.rendering.color_space import srgb255_to_linear
 from streets_at_night.rendering.window_table import (
     BuildingKeys,
@@ -117,26 +118,21 @@ def _get_cpu_emission(table, cells: np.ndarray) -> np.ndarray:
     return out
 
 
-@pytest.mark.skipif(_DEVICE is None, reason="no wgpu adapter")
-def test_wgsl_cell_emission_matches_cpu_draws(table):
-    """Same lit windows and the same colors in both renderers, window for window."""
-    # Arrange
-    cells = _get_cells(table)
+def _run_probe(probe_source: str, table, inputs: np.ndarray) -> np.ndarray:
+    """Run a compute probe over the building shader's functions, one call per input.
+
+    Args:
+        probe_source: WGSL with a ``probe`` entry point reading ``inputs``
+            (group 1, binding 0) and writing ``out`` (group 1, binding 1).
+        table: Window table to upload.
+        inputs: (N, 4) array of 4-byte values.
+
+    Returns:
+        np.ndarray: (N, 3) float32 results.
+    """
     source = "".join(
         (_SHADER_DIR / name).read_text() for name in ("city_common.wgsl", "city_buildings.wgsl")
-    ) + """
-@group(1) @binding(0) var<storage, read> cells: array<vec4<u32>>;
-@group(1) @binding(1) var<storage, read_write> out: array<vec4<f32>>;
-
-@compute @workgroup_size(1)
-fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
-    let cell = cells[id.x];
-    var wall: Wall;
-    wall.info = vec4<f32>(bitcast<f32>(cell.x), f32(cell.y), 0.0, 0.0);
-    let bld = window_buildings[cell.x];
-    out[id.x] = vec4<f32>(cell_emission(wall, bld, f32(cell.z), f32(cell.w)), 0.0);
-}
-"""
+    ) + probe_source
     device = _DEVICE
     packed_buildings, packed_floors = pack_window_table(table)
     storage = wgpu.BufferUsage.STORAGE
@@ -144,7 +140,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     def upload(array):
         return device.create_buffer_with_data(data=np.ascontiguousarray(array), usage=storage)
 
-    out = device.create_buffer(size=len(cells) * 16, usage=storage | wgpu.BufferUsage.COPY_SRC)
+    out = device.create_buffer(size=len(inputs) * 16, usage=storage | wgpu.BufferUsage.COPY_SRC)
     pipeline = device.create_compute_pipeline(
         layout="auto",
         compute={"module": device.create_shader_module(code=source), "entry_point": "probe"},
@@ -160,22 +156,44 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         device.create_bind_group(
             layout=pipeline.get_bind_group_layout(1),
             entries=[
-                {"binding": 0, "resource": {"buffer": upload(cells)}},
+                {"binding": 0, "resource": {"buffer": upload(inputs)}},
                 {"binding": 1, "resource": {"buffer": out}},
             ],
         ),
     ]
 
-    # Act
     encoder = device.create_command_encoder()
     compute_pass = encoder.begin_compute_pass()
     compute_pass.set_pipeline(pipeline)
     for index, group in enumerate(groups):
         compute_pass.set_bind_group(index, group)
-    compute_pass.dispatch_workgroups(len(cells))
+    compute_pass.dispatch_workgroups(len(inputs))
     compute_pass.end()
     device.queue.submit([encoder.finish()])
-    gpu = np.frombuffer(device.queue.read_buffer(out), dtype=np.float32).reshape(-1, 4)[:, :3]
+    return np.frombuffer(device.queue.read_buffer(out), dtype=np.float32).reshape(-1, 4)[:, :3]
+
+
+@pytest.mark.skipif(_DEVICE is None, reason="no wgpu adapter")
+def test_wgsl_cell_emission_matches_cpu_draws(table):
+    """Same lit windows and the same colors in both renderers, window for window."""
+    # Arrange
+    cells = _get_cells(table)
+    probe = """
+@group(1) @binding(0) var<storage, read> cells: array<vec4<u32>>;
+@group(1) @binding(1) var<storage, read_write> out: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
+    let cell = cells[id.x];
+    var wall: Wall;
+    wall.info = vec4<f32>(bitcast<f32>(cell.x), f32(cell.y), 0.0, 0.0);
+    let bld = window_buildings[cell.x];
+    out[id.x] = vec4<f32>(cell_emission(wall, bld, f32(cell.z), f32(cell.w)), 0.0);
+}
+"""
+
+    # Act
+    gpu = _run_probe(probe, table, cells)
 
     # Assert
     cpu = _get_cpu_emission(table, cells)
@@ -185,3 +203,82 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     np.testing.assert_array_equal(gpu_lit, cpu_lit)
     # The CPU's kelvin_to_rgb rounds to 8-bit sRGB; the shader stays float (~1% apart).
     np.testing.assert_allclose(gpu, cpu, rtol=0.02, atol=1e-3)
+
+
+_WALL_LENGTH_M = 30.0
+
+
+def _get_cpu_wall_light(table, b: int, points: np.ndarray, half: float) -> np.ndarray:
+    """Mean window emission in a square around each point of a wall, from the CPU's grid.
+
+    Args:
+        table: Window table.
+        b: Building index; the wall is its edge 0, ``_WALL_LENGTH_M`` long.
+        points: (N, 2) (along-wall, height) positions in meters.
+        half: Half the square's side in meters.
+
+    Returns:
+        np.ndarray: (N, 3) linear emission.
+    """
+    cells = build_window_grid(
+        np.zeros(2), np.array([_WALL_LENGTH_M, 0.0]), np.array([0.0, -1.0]), table, b
+    )
+    emission = _get_cpu_emission(
+        table, np.array([(b, 0, cell.row, cell.col) for cell in cells], dtype=np.uint32)
+    )
+    low = np.array([(cell.corners[0][0], cell.corners[0][2]) for cell in cells])
+    high = np.array([(cell.corners[2][0], cell.corners[2][2]) for cell in cells])
+    overlap = np.minimum(points[:, None] + half, high) - np.maximum(points[:, None] - half, low)
+    share = np.prod(np.maximum(overlap, 0.0), axis=2) / (2.0 * half) ** 2
+    return share @ emission
+
+
+@pytest.mark.skipif(_DEVICE is None, reason="no wgpu adapter")
+@pytest.mark.parametrize("pitch_fill", [0.0, 0.85, 1.0])
+@pytest.mark.parametrize(
+    "call,half",
+    [
+        ("point_emission(wall, bld, grid, p.y, p.z)", 1e-6),
+        ("area_emission(wall, bld, grid, p.y, p.z, vec2<f32>(0.7))", 0.7),
+    ],
+    ids=["low_quality", "high_quality"],
+)
+def test_wgsl_wall_light_matches_cpu_window_grid(pitch_fill, call, half):
+    """Windows cover the same stretch of wall in both renderers, up to a full band."""
+    # Arrange — an office block and a tower, half their windows lit
+    windows = dataclass_from_dict(SceneConfig, DEFAULTS).windows
+    for name in ("commercial", "commercial_highrise"):
+        windows.styles[name].pitch_fill = FloatRange(pitch_fill, pitch_fill)
+        windows.styles[name].lit_fraction = 0.5
+    keys = BuildingKeys(
+        seed=np.array([22, 33], dtype=np.uint32), height=np.array([20.0, 60.0]),
+        zone_class=np.array(["commercial", "commercial"]),
+    )
+    table = build_window_table(keys, windows)
+    rng = np.random.default_rng(5)
+    points = [rng.uniform(0.0, (_WALL_LENGTH_M, height), (1000, 2)) for height in keys.height]
+    inputs = np.zeros((2000, 4), dtype=np.float32)
+    inputs[1000:, 0] = 1.0
+    inputs[:, 1:3] = np.concatenate(points)
+    probe = f"""
+@group(1) @binding(0) var<storage, read> points: array<vec4<f32>>;
+@group(1) @binding(1) var<storage, read_write> out: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let p = points[id.x];
+    var wall: Wall;
+    wall.color_len = vec4<f32>(0.0, 0.0, 0.0, {_WALL_LENGTH_M});
+    let bld = window_buildings[u32(p.x)];
+    let grid = window_grid(wall, bld);
+    out[id.x] = vec4<f32>({call}, 0.0);
+}}
+"""
+
+    # Act
+    gpu = _run_probe(probe, table, inputs)
+
+    # Assert
+    cpu = np.concatenate([_get_cpu_wall_light(table, b, points[b], half) for b in range(2)])
+    assert (cpu.sum(axis=1) > 0.0).any()
+    np.testing.assert_allclose(gpu, cpu, rtol=0.02, atol=2e-3)

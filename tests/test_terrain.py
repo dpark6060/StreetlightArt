@@ -66,6 +66,12 @@ def test_flat_is_zero_everywhere_over_its_square():
     assert flat.max_slope == 0.0
 
 
+def test_is_flat_only_without_height_differences(cell):
+    # Act & Assert
+    assert Terrain.flat((0.0, 0.0), 400.0).is_flat is True
+    assert cell.is_flat is False
+
+
 def test_max_slope_is_the_steepest_triangle(cell):
     # Act
     slope = cell.max_slope

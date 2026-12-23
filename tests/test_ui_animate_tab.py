@@ -18,6 +18,8 @@ from streets_at_night.ui.app_state import AppState  # noqa: E402
 from streets_at_night.ui.jobs import JobEvent, JobRunner  # noqa: E402
 from streets_at_night.ui.tabs.animate_tab import AnimateTab, _GATE_STATUS  # noqa: E402
 
+_MODULE = "streets_at_night.ui.tabs.animate_tab"
+
 
 @pytest.fixture
 def config() -> SceneConfig:
@@ -198,6 +200,37 @@ def test_run_record_submits_job_with_low_preset_dims(config, headless_manager, c
     # Assert
     mock_submit.assert_called_once()
     assert tab._pending == "record"
+
+
+@pytest.fixture
+def mock_build_haze():
+    """Patch the haze build, base-frame load and recorder the tab's jobs run."""
+    with (
+        mock.patch(f"{_MODULE}.load_animate_base_frame", autospec=True),
+        mock.patch(f"{_MODULE}.record_haze", autospec=True),
+        mock.patch(f"{_MODULE}.default_video_duration", autospec=True, return_value=1.0),
+        mock.patch(f"{_MODULE}.build_animate_haze", autospec=True) as mock_build,
+    ):
+        yield mock_build
+
+
+@pytest.mark.parametrize("action", ["_toggle_preview", "_run_record"])
+def test_jobs_build_haze_with_the_regions_cache_dir(
+    action, mock_build_haze, config, headless_manager, content_rect, tmp_path, monkeypatch
+):
+    """Terrain heights come from the region's cache, for the preview and the recording alike."""
+    # Arrange
+    monkeypatch.chdir(tmp_path)
+    tab, state, jobs = _make_tab(config, tmp_path)
+    tab.build(headless_manager, content_rect)
+
+    # Act
+    with mock.patch.object(jobs, "submit", side_effect=lambda job: job(mock.Mock())):
+        getattr(tab, action)()
+
+    # Assert
+    mock_build_haze.assert_called_once()
+    assert state.cache_dir in mock_build_haze.call_args.args
 
 
 def test_run_record_ignored_while_playing(config, headless_manager, content_rect, tmp_path):

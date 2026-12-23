@@ -450,6 +450,19 @@ def test_place_cars_oneway_segment_all_cars_follow_geometry(straight_segment, li
     assert all(math.isclose(math.cos(p.travel_bearing), 1.0, abs_tol=1e-9) for p in pairs)
 
 
+def test_place_cars_records_the_road_each_car_is_on(
+    straight_segment, highway_segment, light_config, rng
+):
+    """The road's index lets the GPU renderer put a car on its bridge."""
+    # Act
+    _, pairs = place_cars([straight_segment, highway_segment], light_config, rng)
+
+    # Assert — cars come out in road order
+    roads = [pair.road for pair in pairs]
+    assert set(roads) == {0, 1}
+    assert roads == sorted(roads)
+
+
 def test_place_cars_two_way_segment_drives_on_the_right(straight_segment, light_config, rng):
     # Act
     _, pairs = place_cars([straight_segment], light_config, rng)

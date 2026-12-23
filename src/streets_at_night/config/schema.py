@@ -389,6 +389,8 @@ class BuildingConfig:
     """Configuration for building mass: generation from OSM and wall/roof look.
 
     ``floor_height_m`` turns an OSM ``building:levels`` tag into a height.
+    ``reflectance`` is the share of nearby light pools walls and roofs catch, 0
+    to 1; it doesn't change the scene, so ``scene_cache`` leaves it out of its key.
     Window look lives in ``WindowConfig`` (``[windows]``), outside the scene
     cache key.
     """
@@ -400,6 +402,7 @@ class BuildingConfig:
     wall_color: str
     roof_color: str
     face_shade_strength: float
+    reflectance: float
     height_defaults: t.Dict[str, float]
 
 
@@ -439,8 +442,16 @@ class WindowStyle:
     ))
     width_m: FloatRange = field(metadata=ui(
         "Window width", "Width of each window; each building picks one. Capped at the "
-        "pitch, so width near pitch gives continuous ribbons.", 0.2, 10,
+        "pitch. Pitch fill can widen it.", 0.2, 10,
         work=WINDOWS, unit="m",
+    ))
+    # Keyword-only so it can have a default (styles written without it) and
+    # still sit next to the width in editors.
+    pitch_fill: FloatRange = field(default=FloatRange(0.0, 0.0), kw_only=True, metadata=ui(
+        "Pitch fill", "Windows are at least this share of the pitch wide; each building "
+        "picks one. 0: window width alone decides. 0.9: long glass with thin dividers. "
+        "1: one unbroken band. The wider of this and window width wins.", 0, 1,
+        work=WINDOWS,
     ))
     height_m: FloatRange = field(metadata=ui(
         "Window height", "Height of each window; each building picks one. Capped at the "

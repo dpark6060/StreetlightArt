@@ -1,5 +1,9 @@
 # Placement Log
 
+## 2026-12-22
+
+* **Update** (uncommitted): Streetlights and cars carry their road's index; `RoadSegment.bridge_spans`. Positions and random draws are unchanged: terrain-off exports are pixel-identical. Scene cache v9.
+
 ## 2026-11-29
 
 * **Update** (uncommitted): `Building.zone_class` set in `building_builder` (OSM kind, else residential-zone membership; house lots residential). Scene cache v8.

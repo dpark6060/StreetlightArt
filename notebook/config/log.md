@@ -1,5 +1,12 @@
 # Config Log
 
+## 2026-12-22
+
+* **Creation** (uncommitted): `[buildings] reflectance`, 0 to 1, default 0.4, so configs without the key change look. Left out of the scene cache key; existing cached scenes still load.
+* **Creation** (uncommitted): `scene_config_SanBernardino_Terrain.toml`: San Bernardino with `[terrain]` on and the camera at 7,483 ft. `scene_config.toml` is unchanged.
+* **Creation** (uncommitted): `pitch_fill` range on `[windows.styles.<name>]`, default `[0.0, 0.0]` in both `DEFAULTS` and the dataclass, so styles written without it still load. Studio saves now write the key. No shipped config sets it.
+* **Fix** (uncommitted): `split_for_save` no longer writes a place override into the shared look when the look has no value for that key; a table only the place has (its own window style) stays whole in the place file ([decisions](decisions.md)).
+
 ## 2026-11-29
 
 * **Creation** (uncommitted): `[terrain]` (`enabled`, `vertical_exaggeration`; `TerrainConfig` with `ui(...)` metadata, GEOMETRY work), a place key in `layers.PLACE_KEYS`. Off by default; no shipped config turns it on.

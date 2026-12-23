@@ -1,5 +1,11 @@
 # CPU Renderer Log
 
+## 2026-12-22
+
+* **Creation** (uncommitted): `building_light.py`: walls and roofs catch light from nearby pools, `[buildings] reflectance`; above 0, ground pools no longer show through buildings ([decisions](decisions.md)). At 0, six views of both cities are pixel-identical to before. San Bernardino at 7680x4320: 138 s at 0.4 against 131 s before (two alternating runs each), peak memory unchanged at about 14.5 GB. Tests: `test_building_light.py`.
+* **Update** (uncommitted): `building_pass` draws windows widened by `pitch_fill` by exact pixel coverage of their projected quad (`_accumulate_band_window`), so touching windows have no bright joints. Other buildings keep `_accumulate_window_rect` ([why](../lighting-model/decisions.md)).
+* **Fix** (uncommitted): Two faults in the first version of that fill. Past 2 km a band was drawn as points (60 m wall, 4 m pitch, 7680x4320, 2,200 m: 15 of 171 columns lit, peak 73; now 182 of 182, peak 1.0). Oblique walls filled each window's bounding box (light over projected area 1.96 at 45 degrees side and 30 up, 2.90 at 60 and 45, 1.64 at 10 up from 1,900 m, peaks up to 3; now 1.000 and 1.0). Costs about 0.08 to 0.15 ms per window, against 0.05 ms.
+
 ## 2026-11-29
 
 * **Update** (uncommitted): Stays flat when `[terrain]` is on; `render` without `--gpu` exits with an error instead of drawing flat ground (user's scope for the terrain work).

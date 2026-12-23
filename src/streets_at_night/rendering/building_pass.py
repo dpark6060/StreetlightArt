@@ -37,6 +37,7 @@ from .window_table import (
 if t.TYPE_CHECKING:
     from ..models.building import Building
     from ..scene.scene import Scene
+    from .building_light import BuildingSurfaces
 
 # Fixed pseudo-moon direction (2D, XY) used to shade wall faces relative to
 # each other. Not a real light source — purely a cosmetic face-separation cue.
@@ -54,13 +55,18 @@ _MIN_POLYGON_VERTICES: int = 3
 _WINDOW_NORMAL_INSET_M: float = 0.05
 
 # Beyond this camera distance, windows always use the single-pixel sub-pixel
-# accumulation path, regardless of their projected screen size.
+# accumulation path, regardless of their projected screen size. Windows widened
+# by pitch fill don't: a band drawn as points breaks up into dots.
 _WINDOW_SUBPIXEL_DISTANCE_M: float = 2000.0
 
 # A projected window quad whose screen-space bounding box is smaller than
 # this in both dimensions is accumulated as a single sub-pixel point instead
 # of a rasterized rectangle.
 _WINDOW_SUBPIXEL_PIXEL_THRESHOLD: float = 1.0
+
+# A window edge that rises less than this within a pixel column counts as level
+# (dividing by its rise would lose precision).
+_LEVEL_EDGE_PX: float = 1e-6
 
 
 @dataclass
@@ -105,6 +111,7 @@ def render_buildings(
     camera: Camera,
     backend: RenderBackend,
     gbuffer: t.Optional[GroundHit] = None,
+    surfaces: t.Optional["BuildingSurfaces"] = None,
 ) -> t.Dict[str, t.Any]:
     """Render visible building volumes as extruded wall and roof polygons.
 
@@ -121,6 +128,8 @@ def render_buildings(
             Not used for mass rendering in this phase; accepted so this pass
             has the same signature as the other export passes and can share
             the pipeline's cached G-buffer.
+        surfaces (BuildingSurfaces | None): Records which face each pixel
+            shows, for ``building_light``. None skips that.
 
     Returns:
         dict[str, Any]: {"buildings_drawn": int} — number of buildings for
@@ -168,6 +177,7 @@ def render_buildings(
             roof_color,
             building_config.face_shade_strength,
             backend,
+            surfaces,
         )
         if not was_drawn:
             continue
@@ -259,6 +269,7 @@ def _draw_building(
     roof_color: t.Tuple[int, int, int],
     shade_strength: float,
     backend: RenderBackend,
+    surfaces: t.Optional["BuildingSurfaces"],
 ) -> bool:
     """Project and draw one building's walls and roof.
 
@@ -280,6 +291,7 @@ def _draw_building(
         roof_color (tuple[int, int, int]): Roof RGB color.
         shade_strength (float): Per-face shading strength (0-1).
         backend (RenderBackend): Target render surface.
+        surfaces (BuildingSurfaces | None): Also draws each face here.
 
     Returns:
         bool: True if the roof (and possibly walls) were drawn.
@@ -293,13 +305,17 @@ def _draw_building(
     if _is_below_pixel_threshold(roof_screen):
         return False
 
-    for wall, wall_screen in zip(facing_walls, faces_screen[1:]):
+    for wall, corners, wall_screen in zip(facing_walls, faces_3d[1:], faces_screen[1:]):
         if wall_screen is None:
             continue
         shade = get_face_shade(wall.normal, shade_strength)
         backend.draw_polygon(wall_screen, _apply_shade(wall_color, shade))
+        if surfaces is not None:
+            surfaces.add_face(wall_screen, corners, wall.normal)
 
     backend.draw_polygon(roof_screen, roof_color)
+    if surfaces is not None:
+        surfaces.add_face(roof_screen, faces_3d[0])
     return True
 
 
@@ -721,8 +737,9 @@ def _accumulate_building_windows(
         facing_walls (list[FacingWall]): This building's camera-facing wall
             edges, already backface-culled.
         distance_m (float): Camera distance to the building's footprint
-            centroid, in meters — beyond ``_WINDOW_SUBPIXEL_DISTANCE_M`` all
-            windows use the sub-pixel accumulation path.
+            centroid, in meters — beyond ``_WINDOW_SUBPIXEL_DISTANCE_M``
+            windows use the sub-pixel accumulation path, unless pitch fill
+            widened them.
         view_matrix (np.ndarray): (4, 4) view matrix.
         proj_matrix (np.ndarray): (4, 4) projection matrix.
         width (int): Screen width in pixels.
@@ -737,13 +754,14 @@ def _accumulate_building_windows(
     """
     force_subpixel = distance_m >= _WINDOW_SUBPIXEL_DISTANCE_M
     saturation = float(table.saturation[building_index])
+    is_widened = bool(table.is_widened[building_index])
     lit_count = 0
     for wall in facing_walls:
         for window in _get_lit_wall_windows(table, building_index, wall):
             linear_color = _get_window_linear_color(window.kelvin, saturation)
             if _accumulate_window_cell(
                 window.cell, view_matrix, proj_matrix, width, height, linear_color,
-                window.brightness * extinction, force_subpixel, window_buffer,
+                window.brightness * extinction, force_subpixel, window_buffer, is_widened,
             ):
                 lit_count += 1
 
@@ -841,6 +859,7 @@ def _accumulate_window_cell(
     brightness: float,
     force_subpixel: bool,
     window_buffer: np.ndarray,
+    is_widened: bool,
 ) -> bool:
     """Project one lit window and accumulate its emission.
 
@@ -856,6 +875,8 @@ def _accumulate_window_cell(
             regardless of the projected quad's screen size.
         window_buffer (np.ndarray): Float32 (H, W, 3) linear buffer,
             modified in place.
+        is_widened (bool): Pitch fill widened this window, so it is drawn by
+            exact coverage at every size and distance.
 
     Returns:
         bool: True if the window projected on screen and was accumulated.
@@ -864,7 +885,9 @@ def _accumulate_window_cell(
     if screen_coords is None:
         return False
 
-    if force_subpixel or _is_window_subpixel(screen_coords):
+    if is_widened:
+        _accumulate_band_window(window_buffer, screen_coords, linear_color, brightness)
+    elif force_subpixel or _is_window_subpixel(screen_coords):
         # Area-weighted: a window covering 0.1 px adds 0.1 px worth of light.
         centroid = screen_coords.mean(axis=0)
         energy = brightness * _get_quad_area_px(screen_coords)
@@ -1011,6 +1034,79 @@ def _accumulate_window_rect(
 
     for c, channel_value in enumerate(linear_color):
         buffer[y1:y2, x1:x2, c] += channel_value * brightness
+
+
+def _accumulate_band_window(
+    buffer: np.ndarray,
+    screen_coords: np.ndarray,
+    linear_color: t.Tuple[float, float, float],
+    brightness: float,
+) -> None:
+    """Add a window that may touch its neighbors to the linear accumulation buffer.
+
+    Each pixel gets the share of it the projected quad covers, so the light
+    added equals the quad's area at any size and wall angle, and windows that
+    touch add up to one even band. ``_accumulate_window_rect`` rounds outward
+    and would draw a bright line at every joint.
+
+    Args:
+        buffer (np.ndarray): Float32 (H, W, 3) linear buffer, modified in place.
+        screen_coords (np.ndarray): (4, 2) projected corners, in winding order.
+        linear_color (tuple[float, float, float]): Linear RGB color in [0, 1].
+        brightness (float): Linear brightness multiplier.
+    """
+    h, w, _ = buffer.shape
+    x1, y1 = np.maximum(np.floor(screen_coords.min(axis=0)), 0).astype(int)
+    x2, y2 = np.minimum(np.ceil(screen_coords.max(axis=0)), (w, h)).astype(int)
+    if x1 >= x2 or y1 >= y2:
+        return
+
+    covered = _get_quad_coverage(screen_coords, np.arange(x1, x2), np.arange(y1, y2))
+    buffer[y1:y2, x1:x2] += covered[:, :, None] * np.asarray(linear_color) * brightness
+
+
+def _get_quad_coverage(
+    quad: np.ndarray, columns: np.ndarray, rows: np.ndarray
+) -> np.ndarray:
+    """Exact share of each pixel a convex quad covers.
+
+    Sums, over the quad's edges, the signed area each edge cuts off inside the
+    pixel. The areas under the near and far edges cancel outside the quad.
+
+    Args:
+        quad (np.ndarray): (4, 2) screen-space corners, in winding order.
+        columns (np.ndarray): (C,) consecutive pixel columns.
+        rows (np.ndarray): (R,) consecutive pixel rows.
+
+    Returns:
+        np.ndarray: (R, C) coverage in [0, 1].
+    """
+    x0, y0 = quad.T[:, :, None]
+    x1, y1 = np.roll(quad, -1, axis=0).T[:, :, None]
+    run = x1 - x0
+    slope = np.divide(y1 - y0, run, out=np.zeros_like(run), where=run != 0.0)
+    # Where each edge enters and leaves each column, (edges, columns).
+    enter = np.clip(x0, columns, columns + 1)
+    leave = np.clip(x1, columns, columns + 1)
+    # The edge's height at both ends, measured from each row, (edges, rows, columns).
+    y_enter = (y0 + slope * (enter - x0))[:, None, :] - rows[:, None]
+    y_leave = (y0 + slope * (leave - x0))[:, None, :] - rows[:, None]
+    height = _get_mean_clamped(y_enter, y_leave)
+    return np.abs((height * (leave - enter)[:, None, :]).sum(axis=0))
+
+
+def _get_mean_clamped(start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """Mean of ``clip(v, 0, 1)`` as v runs evenly from start to end."""
+
+    def integral(v: np.ndarray) -> np.ndarray:
+        """Antiderivative of ``clip(v, 0, 1)``."""
+        inside = np.clip(v, 0.0, 1.0)
+        return inside * inside / 2.0 + np.maximum(v - 1.0, 0.0)
+
+    span = end - start
+    is_level = np.abs(span) < _LEVEL_EDGE_PX
+    mean = (integral(end) - integral(start)) / np.where(is_level, 1.0, span)
+    return np.where(is_level, np.clip((start + end) / 2.0, 0.0, 1.0), mean)
 
 
 def get_window_glow_px(

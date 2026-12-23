@@ -21,7 +21,7 @@ from ..camera.camera import create_camera
 from ..camera.coordinates import create_transformer
 from ..config.paths import compute_origin
 from ..config.schema import HeatHazeConfig, SceneConfig
-from ..scene_loader import camera_position_enu, target_position_enu
+from ..scene_loader import camera_position_enu, load_terrain, target_position_enu
 
 if t.TYPE_CHECKING:
     from .heat_haze import HeatHaze
@@ -77,6 +77,7 @@ def build_animate_haze(
     base_frame: np.ndarray,
     display_width: int,
     display_height: int,
+    cache_dir: Path,
     progress: ProgressFn = None,
 ) -> "HeatHaze":
     """Construct a HeatHaze instance for animation.
@@ -86,11 +87,12 @@ def build_animate_haze(
     resolution, and uploads the base frame to the GPU.
 
     Args:
-        config (SceneConfig): Full scene config (used for camera).
+        config (SceneConfig): Full scene config (camera and terrain).
         heat_haze_cfg (HeatHazeConfig): Active heat haze config.
         base_frame (np.ndarray): (H, W, 3) base RGB frame.
         display_width (int): Target width.
         display_height (int): Target height.
+        cache_dir (Path): Region cache directory (elevation tiles).
         progress (ProgressFn): Optional progress callback (None => CLI prints).
 
     Returns:
@@ -107,9 +109,10 @@ def build_animate_haze(
         near=config.camera.near,
         far=config.camera.far,
     )
+    terrain = load_terrain(config, camera, cache_dir) if config.terrain.enabled else None
     depth = compute_depth_map(
         camera, display_width, display_height,
-        heat_haze_cfg.max_distance_m, heat_haze_cfg.sky_distance_factor,
+        heat_haze_cfg.max_distance_m, heat_haze_cfg.sky_distance_factor, terrain=terrain,
     )
     _report("Building heat haze phase screens...", progress)
     haze = HeatHaze(display_width, display_height, heat_haze_cfg)

@@ -5,10 +5,15 @@ color map the terrain samples.
 
 Passes per frame:
   1. Surfaces: the terrain (painted per pixel with zone colors and roads,
-     albedo alpha 1 = ground), then roofs and walls, all depth tested. Walls
-     also write procedural window emission to a second target.
+     albedo alpha 1 = ground), raised roads (alpha 1 to 2 on top, -1 and down
+     on the sides), then roofs and walls (alpha 0, or 3 and up while they
+     catch light), all depth tested (reversed depth: 1 at the near plane, 0
+     at the far plane). Walls also write procedural window emission to a
+     second target.
   2. Pool decals: every pooled light's box around its pool, lit only where
-     the scene surface is ground.
+     the scene surface is ground or a deck top at the light's own height,
+     and faintly on the sides of raised roads and on buildings
+     ([buildings] reflectance).
   3. Lights: core/glow sprites (source-occlusion tested) and stars.
   4. Window glow: separable box blur of the window target.
   5. Composite: albedo + knee(pools) + windows + lights + horizon glow +
@@ -24,11 +29,17 @@ import wgpu
 
 from .city_buffers import ROOF_FLOATS, ZONE_FLOATS, CityGeometry, ZoneMap
 from .city_frame import CITY_FRAME_BYTES, STAR_FLOATS
-from .gpu_scene import POOL_LIGHT_FLOATS, SPRITE_FLOATS
+from .deck_buffers import DECK_FLOATS
+from .gpu_scene import SPRITE_FLOATS
+from .light_table import CITY_POOL_FLOATS
 from .renderer import _ADDITIVE_BLEND, _ROW_ALIGN_BYTES
 
 HDR_FORMAT: str = wgpu.TextureFormat.rgba16float
 DEPTH_FORMAT: str = wgpu.TextureFormat.depth32float
+# Depth is reversed (city_frame.get_reversed_view_projection): nearer surfaces
+# have greater depth, and the clear value is the far plane (SKY_DEPTH in WGSL).
+DEPTH_COMPARE: str = wgpu.CompareFunction.greater
+DEPTH_CLEAR: float = 0.0
 # sRGB storage keeps the dark zone colors' precision; sampling returns linear.
 ZONE_MAP_FORMAT: str = wgpu.TextureFormat.rgba8unorm_srgb
 
@@ -112,6 +123,7 @@ class CityRenderer:
         self._geometry = {
             "roofs": self._upload(geometry.roofs, wgpu.BufferUsage.VERTEX),
             "walls": self._upload(geometry.wall_vertices, wgpu.BufferUsage.VERTEX),
+            "decks": self._upload(geometry.deck_triangles, wgpu.BufferUsage.VERTEX),
         }
         self._walls = self._device.create_buffer_with_data(
             data=np.ascontiguousarray(geometry.walls), usage=wgpu.BufferUsage.STORAGE
@@ -155,6 +167,7 @@ class CityRenderer:
         sprites: np.ndarray,
         stars: np.ndarray,
         sky_linear: t.Tuple[float, float, float],
+        light_buildings: bool,
         target: wgpu.GPUTextureView,
         size: t.Tuple[int, int],
         target_format: t.Optional[str] = None,
@@ -163,10 +176,12 @@ class CityRenderer:
 
         Args:
             frame (bytes): Packed city frame uniforms.
-            pools (np.ndarray): (K, POOL_LIGHT_FLOATS) pooled lights.
+            pools (np.ndarray): (K, CITY_POOL_FLOATS) pooled lights.
             sprites (np.ndarray): (S, SPRITE_FLOATS) light sprites.
             stars (np.ndarray): (N, STAR_FLOATS) stars.
             sky_linear (tuple[float, float, float]): Linear sky color.
+            light_buildings (bool): Buildings catch pools (the frame's
+                reflectance is above 0).
             target (wgpu.GPUTextureView): Output view.
             size (tuple[int, int]): (width, height) in pixels.
             target_format (str, optional): Format of target; defaults to
@@ -177,7 +192,7 @@ class CityRenderer:
         device.queue.write_buffer(self._uniforms, 0, frame)
         encoder = device.create_command_encoder()
         self._surface_pass(encoder, sky_linear)
-        self._decal_pass(encoder, pools)
+        self._decal_pass(encoder, pools, light_buildings)
         self._light_pass(encoder, sprites, stars)
         self._blur_passes(encoder)
         self._composite_pass(encoder, target, target_format or self.output_format)
@@ -189,7 +204,8 @@ class CityRenderer:
         The frame uniforms must have encode_srgb set (rgba8unorm is linear).
 
         Args:
-            *args: frame, pools, sprites, stars, sky_linear (as render()).
+            *args: frame, pools, sprites, stars, sky_linear, light_buildings
+                (as render()).
             size (tuple[int, int]): (width, height) in pixels.
 
         Returns:
@@ -247,7 +263,8 @@ class CityRenderer:
             {"binding": 0, "visibility": _STAGES, "buffer": _UNIFORM},
             {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT,
              "texture": {"sample_type": wgpu.TextureSampleType.depth}},
-            {"binding": 2, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": float_tex},
+            *[{"binding": i, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": float_tex}
+              for i in (2, 3)],
         ])
         self._uniform_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": _STAGES, "buffer": _UNIFORM},
@@ -269,6 +286,7 @@ class CityRenderer:
         """Create every render pipeline."""
         d = self._device
         terrain = _shader(d, "city_common.wgsl", "city_terrain.wgsl")
+        decks = _shader(d, "city_common.wgsl", "city_decks.wgsl")
         buildings = _shader(d, "city_common.wgsl", "city_buildings.wgsl")
         decals = _shader(d, "city_common.wgsl", "pool_falloff.wgsl", "city_decals.wgsl")
         sprites = _shader(d, "city_common.wgsl", "sprites.wgsl")
@@ -276,11 +294,14 @@ class CityRenderer:
 
         surface_targets = [{"format": HDR_FORMAT}, {"format": HDR_FORMAT}]
         tested = {"format": DEPTH_FORMAT, "depth_write_enabled": True,
-                  "depth_compare": wgpu.CompareFunction.less}
+                  "depth_compare": DEPTH_COMPARE}
 
         self._terrain_pipeline = self._pipeline(
             [self._uniform_layout, self._terrain_layout], terrain, "vs_terrain", "fs_terrain",
             [], surface_targets, tested, topology=wgpu.PrimitiveTopology.triangle_strip)
+        self._deck_pipeline = self._pipeline(
+            [self._uniform_layout], decks, "vs_deck", "fs_deck",
+            [_layout(DECK_FLOATS, [3, 3, 4])], surface_targets, tested)
         self._zone_map_pipeline = self._pipeline(
             [], terrain, "vs_zone_map", "fs_zone_map", [_layout(ZONE_FLOATS, [2, 3])],
             [{"format": ZONE_MAP_FORMAT}], None)
@@ -300,11 +321,18 @@ class CityRenderer:
             surface_targets, tested)
 
         additive = [{"format": HDR_FORMAT, "blend": _ADDITIVE_BLEND}]
-        # Back faces culled: each pixel inside a decal box is lit once.
-        self._decal_pipeline = self._pipeline(
-            [self._decal_layout], decals, "vs_decal", "fs_decal",
-            [_layout(POOL_LIGHT_FLOATS, [4, 4, 4, 4], "instance")], additive, None,
-            cull=wgpu.CullMode.back)
+        # One side of each box culled: each pixel inside is lit once. The building
+        # boxes are tall enough to hold a low camera, so they draw their far side.
+        self._decal_pipeline, self._deck_decal_pipeline, self._building_decal_pipeline = (
+            self._pipeline(
+                [self._decal_layout], decals, f"vs_{name}", f"fs_{name}",
+                [_layout(CITY_POOL_FLOATS, [4, 4, 4, 4, 1], "instance")], additive, None,
+                cull=cull)
+            for name, cull in (
+                ("decal", wgpu.CullMode.back), ("decal_decks", wgpu.CullMode.back),
+                ("decal_buildings", wgpu.CullMode.front),
+            )
+        )
         self._sprite_pipeline = self._pipeline(
             [self._depth_layout], sprites, "vs_sprite", "fs_sprite",
             [_layout(SPRITE_FLOATS, [4, 4, 4], "instance")], additive, None)
@@ -449,7 +477,7 @@ class CityRenderer:
     # ------------------------------------------------------------------
 
     def _surface_pass(self, encoder: wgpu.GPUCommandEncoder, sky: t.Tuple[float, float, float]) -> None:
-        """Terrain (ground and roads), roofs, walls (+ windows).
+        """Terrain (ground and roads), decks, roofs, walls (+ windows).
 
         The terrain goes first so walls hidden behind hills fail the depth test
         before their window shading runs.
@@ -463,7 +491,7 @@ class CityRenderer:
                  "load_op": "clear", "store_op": "store"},
             ],
             depth_stencil_attachment={
-                "view": self._view("depth"), "depth_clear_value": 1.0,
+                "view": self._view("depth"), "depth_clear_value": DEPTH_CLEAR,
                 "depth_load_op": "clear", "depth_store_op": "store",
             },
         )
@@ -472,6 +500,11 @@ class CityRenderer:
         render_pass.set_bind_group(0, self._group(self._uniform_layout))
         render_pass.set_bind_group(1, self._terrain_group)
         render_pass.draw(2 * cols, rows - 1)
+        decks, deck_count = self._geometry["decks"]
+        if deck_count:
+            render_pass.set_pipeline(self._deck_pipeline)
+            render_pass.set_vertex_buffer(0, decks)
+            render_pass.draw(deck_count)
 
         render_pass.set_bind_group(0, self._group(
             self._surface_layout, {"buffer": self._walls},
@@ -495,14 +528,28 @@ class CityRenderer:
             "load_op": "clear", "store_op": "store",
         }])
 
-    def _decal_pass(self, encoder: wgpu.GPUCommandEncoder, pools: np.ndarray) -> None:
-        """Ground pools into the pools target."""
+    def _get_decal_pipeline(self, light_buildings: bool) -> wgpu.GPURenderPipeline:
+        """The pool pipeline for what this frame lights: the plainest that does it all.
+
+        Each has its own shader code, so what it doesn't light can't change its
+        rounding.
+        """
+        if light_buildings:
+            return self._building_decal_pipeline
+        _, deck_count = self._geometry["decks"]
+        return self._deck_decal_pipeline if deck_count else self._decal_pipeline
+
+    def _decal_pass(
+        self, encoder: wgpu.GPUCommandEncoder, pools: np.ndarray, light_buildings: bool
+    ) -> None:
+        """Pools on the ground, raised roads and buildings into the pools target."""
         render_pass = self._additive_pass(encoder, "pools")
         if len(pools):
             buffer, count = self._upload(pools.astype(np.float32), wgpu.BufferUsage.VERTEX)
-            render_pass.set_pipeline(self._decal_pipeline)
+            render_pass.set_pipeline(self._get_decal_pipeline(light_buildings))
             render_pass.set_bind_group(0, self._group(
-                self._decal_layout, self._view("depth"), self._view("albedo")))
+                self._decal_layout, self._view("depth"), self._view("albedo"),
+                self._view("windows")))
             render_pass.set_vertex_buffer(0, buffer)
             render_pass.draw(_DECAL_BOX_VERTICES, count)
         render_pass.end()

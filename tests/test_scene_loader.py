@@ -37,6 +37,10 @@ def patched_boundary():
     """Patch every module-boundary call load_scene makes."""
     with mock.patch("streets_at_night.scene_loader.load_roads") as load_roads, \
         mock.patch("streets_at_night.scene_loader.classify_roads") as classify_roads, \
+        mock.patch("streets_at_night.scene_loader.load_bridges", autospec=True) as load_bridges, \
+        mock.patch(
+            "streets_at_night.scene_loader.add_bridge_spans", autospec=True
+        ) as add_bridge_spans, \
         mock.patch("streets_at_night.scene_loader.load_land_use") as load_land_use, \
         mock.patch("streets_at_night.scene_loader.load_buildings") as load_buildings, \
         mock.patch("streets_at_night.scene_loader.create_transformer") as create_transformer, \
@@ -50,6 +54,8 @@ def patched_boundary():
         yield {
             "load_roads": load_roads,
             "classify_roads": classify_roads,
+            "load_bridges": load_bridges,
+            "add_bridge_spans": add_bridge_spans,
             "load_land_use": load_land_use,
             "load_buildings": load_buildings,
             "create_transformer": create_transformer,
@@ -68,12 +74,16 @@ def test_load_scene_calls_each_boundary_with_right_args(config, patched_boundary
     patched_boundary["classify_roads"].assert_called_once_with(
         patched_boundary["load_roads"].return_value
     )
+    patched_boundary["load_bridges"].assert_called_once_with(bbox, cache_dir)
+    patched_boundary["add_bridge_spans"].assert_called_once_with(
+        ["r1", "r2"], patched_boundary["load_bridges"].return_value
+    )
     patched_boundary["load_land_use"].assert_called_once_with(bbox, cache_dir)
     patched_boundary["load_buildings"].assert_called_once_with(bbox, cache_dir)
     patched_boundary["create_transformer"].assert_called_once()
     patched_boundary["create_camera"].assert_called_once()
     patched_boundary["build_scene"].assert_called_once_with(
-        ["r1", "r2"],
+        patched_boundary["add_bridge_spans"].return_value,
         patched_boundary["create_transformer"].return_value,
         patched_boundary["create_camera"].return_value,
         config,
@@ -146,6 +156,27 @@ def test_load_scene_cache_miss_saves_content(config, patched_boundary):
 
     patched_boundary["build_scene"].assert_called_once()
     save.assert_called_once_with(Path("cache"), "k", {"c": 1})
+
+
+def test_load_scene_without_bridge_data_builds_flat_roads_and_caches_nothing(
+    config, patched_boundary, capsys
+):
+    """Offline, the scene still loads, says so, and is rebuilt on the next load."""
+    # Arrange
+    patched_boundary["load_bridges"].return_value = None
+
+    with mock.patch(
+        "streets_at_night.scene_loader.compute_scene_cache_key", return_value="k"
+    ), mock.patch(
+        "streets_at_night.scene_loader.load_scene_content", return_value=None
+    ), mock.patch("streets_at_night.scene_loader.save_scene_content", autospec=True) as save:
+        # Act
+        scene_loader.load_scene(config, "low", Path("cache"))
+
+    # Assert
+    assert patched_boundary["build_scene"].call_args.args[0] == ["r1", "r2"]
+    save.assert_not_called()
+    assert "Bridge data unavailable" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,15 @@ timestamp: 2026-10-21T00:00:00Z
 
 ## Open
 
+- **Bug: Save As to a new place file leaks the city's overrides into the shared
+  look.** `write_config` (`devmode/config_writer.py`) reads the overrides from the
+  destination file. A new file doesn't exist yet, so `split_for_save` gets none:
+  every overridden look value, and any window style only that city defines, is
+  written to the look file and left out of the new place file. Other cities on
+  that look then pick them up. Reproduced 2026-12-22 by calling `write_config`: a
+  place with `exposure = 2.0` over a look with 0.5, saved to a new name in the
+  same folder, left the look at 2.0. Saving over the original file is fine. Older
+  than `pitch_fill`.
 - **Unused fields still in the schema**: `atmosphere.illumination_min_radius`,
   `zones.house.setback`, `quality.ground_tile_resolution`. Nothing reads them
   (`STALE_OR_SCENE_FIELDS` in `gpu/studio_spec.py`). Candidates for removal.

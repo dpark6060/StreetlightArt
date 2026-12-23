@@ -8,6 +8,7 @@ import pytest
 
 from streets_at_night.camera.camera import create_camera
 from streets_at_night.config.schema import HeatHazeConfig, HeatHazeLayerConfig
+from streets_at_night.models.terrain import Terrain
 from streets_at_night.rendering.heat_haze import (
     HazeField,
     HeatHaze,
@@ -184,6 +185,37 @@ def test_compute_depth_map_sky_factor_zero_zeroes_sky(horizon_camera):
 
     # Assert — the sky_value (0) should be the minimum since ground is finite
     assert depth.min() == 0.0
+
+
+def test_compute_depth_map_level_terrain_matches_flat_ground(downward_camera):
+    """Terrain at 0 m gives the depths the z = 0 plane does."""
+    # Arrange
+    level = Terrain((-5000.0, -5000.0), 100.0, np.zeros((101, 101), dtype=np.float32))
+    size = {"width": 64, "height": 36, "max_distance_m": 20000.0, "sky_distance_factor": 0.5}
+
+    # Act
+    depth = compute_depth_map(downward_camera, **size, terrain=level)
+
+    # Assert
+    np.testing.assert_allclose(depth, compute_depth_map(downward_camera, **size), rtol=1e-4)
+
+
+def test_compute_depth_map_ridge_is_nearer_than_flat_ground_behind_it(ridge_terrain):
+    """A pixel on the ridge gets the ridge's distance, not the valley floor's past it."""
+    # Arrange — aimed at the slope below the crest, 420 m up and 2.8 km away
+    eye, slope = np.array([0.0, -3000.0, 800.0]), np.array([0.0, -200.0, 420.0])
+    camera = create_camera(
+        position=eye, target=slope, fov_deg=60.0, aspect_ratio=16.0 / 9.0, near=10.0, far=20000.0,
+    )
+    size = {"width": 64, "height": 36, "max_distance_m": 20000.0, "sky_distance_factor": 0.5}
+
+    # Act
+    depth = compute_depth_map(camera, **size, terrain=ridge_terrain)
+
+    # Assert
+    center = (18, 32)
+    assert depth[center] == pytest.approx(np.linalg.norm(slope - eye), rel=0.01)
+    assert compute_depth_map(camera, **size)[center] > 5000.0
 
 
 # ---------------------------------------------------------------------------

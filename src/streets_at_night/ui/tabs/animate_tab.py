@@ -59,6 +59,7 @@ def build_preview_haze(
     image_path: Path,
     view_w: int,
     view_h: int,
+    cache_dir: Path,
     progress: ProgressFn,
 ) -> "HeatHaze":
     """Load the base frame and build a haze sized to the view area (worker job).
@@ -72,13 +73,14 @@ def build_preview_haze(
         image_path (Path): Base image to animate.
         view_w (int): View-area width in pixels.
         view_h (int): View-area height in pixels.
+        cache_dir (Path): Region cache directory (elevation tiles).
         progress (ProgressFn): Progress callback for (message, fraction).
 
     Returns:
         HeatHaze: Ready-to-use haze instance sized to the view area.
     """
     base = load_animate_base_frame(image_path, view_w, view_h, progress)
-    return build_animate_haze(config, heat_haze_cfg, base, view_w, view_h, progress)
+    return build_animate_haze(config, heat_haze_cfg, base, view_w, view_h, cache_dir, progress)
 
 
 def run_record(
@@ -92,6 +94,7 @@ def run_record(
     duration: t.Optional[float],
     crossfade_s: float,
     seamless: bool,
+    cache_dir: Path,
     progress: ProgressFn,
 ) -> Path:
     """Reproduce ``cmd_animate_record`` as a background job returning the path.
@@ -111,6 +114,7 @@ def run_record(
         duration (float | None): Duration in seconds, or None to auto-derive.
         crossfade_s (float): Crossfade tail length in seconds (seamless only).
         seamless (bool): Whether to crossfade the tail back to frame 0.
+        cache_dir (Path): Region cache directory (elevation tiles).
         progress (ProgressFn): Progress callback for (message, fraction).
 
     Returns:
@@ -118,7 +122,7 @@ def run_record(
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     base = load_animate_base_frame(image_path, out_w, out_h, progress)
-    haze = build_animate_haze(config, heat_haze_cfg, base, out_w, out_h, progress)
+    haze = build_animate_haze(config, heat_haze_cfg, base, out_w, out_h, cache_dir, progress)
 
     duration = duration if duration is not None else default_video_duration(haze)
     n_frames = max(1, int(round(duration * fps)))
@@ -405,10 +409,11 @@ class AnimateTab(Tab):
         heat_haze_cfg = config.heat_haze
         view_w = max(1, self._view_rect.width)
         view_h = max(1, self._view_rect.height)
+        cache_dir = self.state.cache_dir
         self._pending = "preview"
         self.jobs.submit(
             lambda progress: build_preview_haze(
-                config, heat_haze_cfg, image_path, view_w, view_h, progress
+                config, heat_haze_cfg, image_path, view_w, view_h, cache_dir, progress
             )
         )
         self._set_status("Building haze...")
@@ -437,11 +442,12 @@ class AnimateTab(Tab):
         duration = self._parse_duration()
         crossfade_s = self._parse_crossfade()
         seamless = self._seamless
+        cache_dir = self.state.cache_dir
         self._pending = "record"
         self.jobs.submit(
             lambda progress: run_record(
                 config, heat_haze_cfg, image_path, out_path, out_w, out_h,
-                fps, duration, crossfade_s, seamless, progress,
+                fps, duration, crossfade_s, seamless, cache_dir, progress,
             )
         )
         self._set_status("Recording...")

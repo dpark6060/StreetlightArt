@@ -6,6 +6,106 @@ tags: [gpu, rendering, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## Bridges: solved heights, decks as geometry (2026-12-22, uncommitted)
+
+The elevation data is bare earth, so painted bridges lay in the river or on the
+road under them.
+
+- **Heights are solved on the road network** (`scene/bridge_decks.py`). Roads
+  that share an end point share its height, so a bridge split into segments, and
+  the ramps joining it, can't come apart. A deck starts straight between its
+  abutments. Joints of bridges in the air sit on the line between the far ends.
+- **Heights only go up.** Each deck is raised to 6.5 m over what it crosses
+  (about 5 m of headroom plus the deck), and roads next to it are raised until
+  nothing climbs more than 6% beyond its own slope. That makes the approaches,
+  which the 59 m elevation grid smears away. The alternative, moving only the
+  bridge, leaves a step at each end.
+- **Layers decide who is on top**, and same-layer bridges are left alone. The
+  layer number isn't a height: a layer 5 bridge over bare ground doesn't float.
+- **Loops too short for 6%.** Where a deck and the road under it join close by
+  (CA 138/CA 18), each raised the other without end, to 107 m. Roads still
+  rising after 8 rounds may climb twice as steeply and everything is solved
+  again, up to 4 times. Rejected: a fixed height for those decks, which put one
+  road above the bridge over it.
+- **No sample raises another above itself.** A bridge passes on its height and a
+  ground road its lift, so a loop of bridge downhill and road back up gained
+  height every lap and the solver never returned (San Bernardino from 1.5x
+  vertical exaggeration; a 60 m bridge in a 240 m loop on a 26% slope at 1x).
+  Going uphill a ground road now passes on its height too, which can only
+  settle. As a backstop, 100 steps per sample (real roads take under 1) puts
+  every bridge on the ground and logs a warning.
+- **Only with terrain on.** Flat scenes keep painted bridges.
+- **Pools need the light's surface, not just the box.** A deck and the road below
+  are both inside a pool's box. Matching by height alone cut pools off on slopes,
+  and a hard deck/ground switch left a dark edge where an approach leaves the
+  ground, so both sides blend by raised share (1.5 to 3.5 m).
+- **Two decal entry points.** The extra branch changed how Metal rounds the
+  falloff and moved 2 and 6 pixels of the flat 8K exports by 1/255. Scenes
+  without decks use the original code, and are pixel-identical again.
+
+## Bridge and approach walls catch some light (2026-12-22, uncommitted)
+
+They were pure black next to lit ground. The pool decals now light them too, at
+`WALL_LIGHT_SHARE` = 0.4 of what the ground gets (`wall_match` in
+`city_decals.wgsl`). An approximation, not bounced light.
+
+- **Two ways to be lit.** A light in front of the wall washes it, brightest at
+  the light's own ground level and gone 6 m higher (`WALL_RISE_M`). A light on
+  the road on top spills over the edge and is gone 2.5 m down (`WALL_SPILL_M`).
+- **The marker carries the distance below the top**: albedo alpha -1 and down.
+  Buildings, roofs and sky are 0, so they stay unlit. With the distance, a
+  light counts as spill only if it is level with that wall's own top, so a lower
+  road's light behind a tall wall doesn't show through.
+- **The wall's direction is stored, not derived.** It goes in the window target's
+  alpha, which decks don't use. Deriving it from depth is wrong at silhouettes
+  and on walls a few pixels high.
+- **Facing goes by angle.** Switching on within 1 m in front of the wall put a
+  hard step at a 9 degree bend, for a lamp on the road's edge.
+- **0.4 by eye.** At 0.25 walls still read as black. At 0.6 the spill hid the
+  deck's edge.
+- **Undersides stay unlit**: nothing above ground level shines up at them. The
+  rounded road ends are part of the top and are lit like it.
+- Rejected for now: a Studio slider. Buildings were added right after, with
+  their own setting (next section).
+
+## Lit buildings run in their own decal pipeline (2026-12-22, uncommitted)
+
+The model is in [lighting model decisions](../lighting-model/decisions.md).
+
+- **Chosen by reflectance.** Extra branches in a decal shader change how Metal
+  rounds the falloff, so at 0 the two older pipelines run and exports stay
+  pixel-identical.
+- **A wall's direction goes in albedo alpha** (8 plus the angle), not in the
+  window target's alpha as for decks: on buildings that one holds the glow
+  radius for the window blur. Windows are added on top of the pools, so they
+  keep their light.
+- **The decal boxes draw their far side.** They reach up to the lamp, so a low
+  camera can be inside one, and its near side would be behind the camera.
+
+## Reversed depth in the city renderer (2026-12-22, uncommitted)
+
+Low lights far away flickered with near = 1 m. Standard depth is
+`1 - near / distance`, so everything past a few hundred meters sits in the last
+float32 steps below 1: one step is about 1.5 m of distance at 5 km, and
+rounding in the float32 matrix adds more. A light 1 m above the ground can't be
+told from the ground. Reversed, depth is about `near / distance`, near 0, where
+floats are finest.
+
+- **The whole city renderer uses it**: matrix, clear value, compare function,
+  the decal and composite sky tests, and the world position rebuilt from depth.
+- **`tune` keeps standard depth.** It looks at a 2 km scene from close up and
+  has no such problem, and its pixels stay as they were. The two share
+  `sprites.wgsl`, so its occlusion test calls `is_behind`, which `common.wgsl`
+  and `city_common.wgsl` each define for their own depth. Rejected: a direction
+  flag in the uniforms (a runtime branch for a compile-time fact).
+- **The far plane stays finite.** The sky's airlight needs a point on it.
+- **Flat exports change slightly, for the better.** The old depth was up to
+  1.7 m off (p99, Rochester, near = 100 m), which moved pool light and misjudged
+  some lamps. Checked against the old renderer with near = 2000 m, where its
+  depth is precise: the old image has 5,091 wrong light pixels and 159,692
+  wrong pool pixels at 3840x2160, the new one 140 and 55. Numbers in the
+  [log](log.md).
+
 ## Terrain: one painted ground surface (2026-11-29, uncommitted)
 
 The user asked for hills, with streets and buildings on the ground, and chose
@@ -24,7 +124,8 @@ with our standard depth buffer: about 0.5 m resolution at 30 km).
   triangles in the cell grid (long CDT slivers land in many cells).
 - **Heights in meters above sea level**, the camera's scale (user's call over a
   datum at the scene center). Saved cameras now sit closer to the ground; San
-  Bernardino's is 4 m under the mountainside.
+  Bernardino's is 4 m under the mountainside. Its terrain framing is a separate
+  place file (2026-12-22, [config decisions](../config/decisions.md)).
 - **Grid over camera ± far, 2048 points a side** (about 59 m). One grid for
   drawing and for placing: `Terrain.get_heights` interpolates on the GPU's own
   triangles, so buildings and lights sit on the drawn surface.
@@ -45,7 +146,10 @@ same session.
 
 ## Open: sub-pixel light cores (pin prick vs. resolution-independent)
 
-Status: open, no code change yet. Raised 2026-10-21.
+Status: open. Raised 2026-10-21. The export still uses the 1 px floor and the
+live view still shows it by default; since 2026-12-22 Studio's
+View > Match export brightness shows the export's light level live, so both
+looks can be compared before the user picks one (see "The toggle" below).
 
 ### What happens now
 
@@ -107,11 +211,74 @@ its brightness with its area and make the far city fade into a dim haze.
 Option 2 is the one that matches the stated goal (pin prick at print size,
 Studio shows the print) most directly.
 
+### The toggle (2026-12-22, uncommitted)
+
+"Match export brightness" is option 2 applied to the live view only, as a view
+setting. It decides nothing: the export and the default live view are
+unchanged.
+
+What the 2026-12-22 measurements showed (numbers in the [log](log.md)):
+
+- **Cores are the cause, as recorded.** Pools are the same at every size
+  (ratio 1.000) and windows nearly so. Almost every core is at the 1 px floor
+  (99.9% even at 8K for Rochester), so cores add 21.7x the export's share of
+  the frame at 1600x900, close to the pixel-area ratio (4.8² = 23).
+- **Glows pull the other way.** A glow under `MIN_GLOW_RADIUS_PX` (2 px) is
+  dropped. 27% of Rochester's lamps draw a glow at 8K, 0.3% at 1600x900, so
+  the export has glow light the live view never had. Fixing cores alone would
+  leave the live view about half the export's sprite light.
+- **The horizon glow band is a pixel count too** (`horizon_glow_width_px`):
+  433 px is 10% of an 8K frame's height and 48% of a 900 px window. That was
+  11 points of the finished image's gap for San Bernardino.
+
+So with `reference_width` set (`light_table.evaluate`):
+
+1. Sprites are sized with the reference frame's focal length: the same cores
+   hit the floor and the same glows are dropped as in the export.
+2. Each core is redrawn at `max(1 px, radius * scale)` with its brightness
+   times `scale² * (r_ref² + 1/12) / (r² + 1/12)`. `pi * (r² + 1/12)` is the
+   light `fs_sprite`'s soft-edged core adds; a floored core ends up `scale²`
+   as bright.
+3. Each glow is redrawn at `radius * scale`, however small, with its peak
+   scaled so the glow adds `scale²` times the light it adds in the reference
+   frame. That light is the shader's profile (sigma floor 0.5 px, knee floor
+   1 px, square cutoff `floor(radius * cutoff) + 2`) integrated over its
+   square, done in numpy as eight wedges of a radial integral
+   (`_get_glow_light`).
+4. `pack_city_frame` scales the horizon band's half width by `scale`.
+
+Rejected: one gain on the whole sprite layer (needs the same integrals and
+dims near lamps that were already right); drawing sprites at their reference
+size and letting pixel centers sample them (right on average, but a far lamp
+is then hit or missed, so it flickers as the camera moves); rendering the
+light layer at 8K and downsampling it each frame (exact, but a second target
+size, a second uniform block and a resampling pass for a view toggle).
+
+What the match leaves, toggle on:
+
+- The finished image's mean pixel value is still 2 to 4% over the export's
+  while the linear light matches. The tone map and sRGB curve are applied to
+  light already averaged over a big pixel, which gives a higher value than
+  averaging finished pixels: encoding a 5x5 average of the Rochester export's
+  linear pixels raises its mean value 8.6%. Any smaller view of the same light
+  does this, so it is not something the match can remove.
+- Sprite light is 1 to 4% under for Rochester because the occlusion test (one
+  depth sample at the lamp's pixel) hides more low lamps when pixels are big.
+  Lifting every sprite 20 m takes the core difference from 6% to 0.05%. This
+  is in the default live view too ([future work](future-work.md)).
+- Stars are still a fixed count of pixel-sized dots. Their light is under
+  0.1% of the frame at either size, so they are left alone.
+- A matched far lamp is a dim 1 px dot, not a pin prick. That is the trade-off
+  this decision is about, now visible live.
+
 ### Related
 
 - Look tuning that exposed this: [config decisions](../config/decisions.md)
-- Code: `src/streets_at_night/gpu/light_table.py` (`evaluate`),
-  `src/streets_at_night/gpu/shaders/sprites.wgsl` (`fs_sprite`)
+- Code: `src/streets_at_night/gpu/light_table.py` (`evaluate`,
+  `_match_reference_frame`), `src/streets_at_night/gpu/shaders/sprites.wgsl`
+  (`fs_sprite`), `src/streets_at_night/gpu/city_frame.py` (horizon band)
+- Tests: `tests/test_light_table.py` (glow light checked against a brute-force
+  pixel sum), `tests/test_city_gpu.py` (a small frame matched to a wide one)
 - The CPU light pass has the same 1 px core floor (`rendering/light_pass.py`).
 
 ## Procedural windows in the shader (2026-10-18)

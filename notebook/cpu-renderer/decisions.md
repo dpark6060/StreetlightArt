@@ -35,6 +35,18 @@ Windows smaller than a pixel add `brightness * projected area`, and window glow
 is in meters, blurred per building over its screen box instead of the whole
 frame. Source: `building_pass.py` diff.
 
+## Building light from an id image; ground pools masked (2026-12-22, uncommitted)
+
+- **An id image, not a depth buffer.** Buildings are drawn far to near without
+  depth. Drawing the same polygons again as face numbers gives exactly the
+  occlusion of the picture.
+- **Ground pools stop showing through buildings, only above 0.** This pass always
+  painted pools on whatever building stood in front, and light on the walls would
+  have added to that. At 0 the old image had to stay exact, so the leak is still
+  there. The picture jumps between 0 and just above it.
+- **Pixels and lights are paired through a 15 m grid**, in chunks of 2 million
+  pairs, which bounds the memory.
+
 ## CPU path doesn't occlude lights behind buildings
 
 The user chose to leave this to the GPU renderer, which depth-tests light

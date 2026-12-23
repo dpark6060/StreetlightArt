@@ -15,7 +15,10 @@ splits values back into the place and look files
 
 - **`studio`** (`gpu/studio_app.py`): the whole city on the
   [GPU renderer](../gpu-renderer/overview.md), starting at the config camera.
-  Drag orbits, shift+drag pans, scroll zooms (limits 2x near to far/2). Export
+  Drag orbits, shift+drag pans, scroll zooms (limits 2x near to far/2). Over
+  terrain the pivot is on the ground and the eye stays above it
+  (`OrbitCamera.set_terrain`, called on open and after each geometry rebuild).
+  Export
   renders the current orbit view at the `--quality` preset to
   `output/<region>_studio_<timestamp>.png`.
 - **`tune`** (`gpu/tune_app.py`): a human-scale scene, an E-W road, an 8x6 m
@@ -28,9 +31,22 @@ splits values back into the place and look files
 
 All of Studio's settings are in an Adobe-style main menu bar: File (Save,
 Save As, Export), Edit (Undo), Streetlights, Commercial, Cars, Buildings,
-Ground, Scene, View (view quality), Window (close all panels), plus a status bar
-along the bottom (status, fps, view quality, camera hint). There is no side
-panel.
+Ground, Scene, View (view quality, Match export brightness), Window (close all
+panels), plus a status bar along the bottom (status, fps, view quality, camera
+hint). There is no side panel.
+
+The File and Edit items have shortcuts, shown beside them: Cmd+S Save,
+Cmd+Shift+S Save As, Cmd+E Export, Cmd+Z Undo (Ctrl off macOS). Each item is a
+`MenuAction` (`gpu/ui/shortcuts.py`): label, keys, enabled flag and function.
+`StudioApp` builds them every frame, `draw_action_menu` draws them, and
+`get_shortcut_actions` reports the ones whose keys were pressed, skipping
+disabled ones. Picked actions run after the frame's panels are drawn. A chord
+an active text field uses (Cmd+Z) stays with the field.
+
+View > Match export brightness (off by default) draws the live view with the
+light level of an export at the `--quality` size, by passing that width to
+`CityView.draw` ([GPU renderer](../gpu-renderer/overview.md)). It is session
+state like view quality: not saved, not an undo step, and Export is unchanged.
 
 Undo (`gpu/ui/history.py`) keeps the last 10 changes, each a full config copy
 from before a press-to-release gesture plus its work tags; undo restores the
@@ -64,7 +80,7 @@ edit has to redo (tags defined once in `config/ui_meta.py`):
 
 | Work | Cost | Examples |
 | --- | --- | --- |
-| RENDER | next frame | grade, knee, haze, window glow/fade, glow shape |
+| RENDER | next frame | grade, knee, haze, window glow/fade, glow shape, building reflectance |
 | LIGHTS | LightTable re-eval, about 40 ms | lamp color/brightness, pool strength, beam angle |
 | WINDOWS | WindowTable re-eval and upload, about 50 ms for 328k buildings | every window style field |
 | PLACEMENT | background re-place, about 3 s | spacing, sides, pool weights, palettes, car density |

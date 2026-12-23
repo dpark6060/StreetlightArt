@@ -6,6 +6,14 @@ tags: [config, look, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## San Bernardino with terrain is its own place file (2026-12-22, uncommitted)
+
+`scene_config_SanBernardino_Terrain.toml` is `scene_config.toml` with
+`[terrain]` on and the camera raised from 5,186 to 7,483 ft (700 m), which puts
+it 695 m above the mountainside instead of 4.7 m inside it. Same look, bounds
+and aim. Rejected: changing `scene_config.toml`, whose flat framing is in use.
+Cost: a change to the shared place settings has to be made in both files.
+
 ## `[terrain]` belongs to the place file (2026-11-29, uncommitted)
 
 Terrain heights are meters above sea level, the same scale as the camera
@@ -77,3 +85,22 @@ floats, so an editor picks a range control from the type alone. Presentation
 instead of a separate hand-written spec. Rejected: pure type reflection (no
 ranges, tooltips, or edit cost) and name-based guessing (`devmode/field_meta.py`).
 Source: plan-07 §3, §6.
+
+## A new style key needs two defaults (2026-12-22, uncommitted)
+
+`pitch_fill` has its default in `DEFAULTS` for the four shipped styles and on the
+`WindowStyle` dataclass. The dataclass default covers styles a user added, which
+have nothing in `DEFAULTS` to merge from and would otherwise fail to load. The
+`DEFAULTS` entry is what `split_for_save` restores in the look file when only the
+place file overrides the key. The field is keyword-only so it can have a default
+and still sit next to `width_m` in the inspector.
+
+## A place override the look lacks stays out of the look (2026-12-22, uncommitted)
+
+When the place file sets a key that neither the look nor `DEFAULTS` has,
+`split_for_save` has nothing to restore, and it used to leave the place's value
+in the look, where every other city picked it up. It now drops the key from the
+look. If the look lacks the whole table (a window style only this city defines),
+the table goes to the place file whole, including fields the loader filled in:
+a style with only some of its keys left in the look would fail to load for every
+other city.

@@ -12,10 +12,17 @@ from unittest import mock
 
 import geopandas as gpd
 import pytest
+import requests
+from osmnx._errors import InsufficientResponseError, ResponseStatusCodeError
 from shapely.geometry import LineString
 
 from streets_at_night.data import osm_loader
-from streets_at_night.data.osm_loader import _cache_path, _save_to_gpkg, load_roads
+from streets_at_night.data.osm_loader import (
+    _cache_path,
+    _save_to_gpkg,
+    load_bridges,
+    load_roads,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +128,114 @@ def test_load_roads_cold_and_warm_return_identical_schema(tmp_path):
     assert list(cold_result.dtypes) == list(warm_result.dtypes)
     assert cold_result["highway"].iloc[0] == "residential"
     assert warm_result["highway"].iloc[0] == "residential"
+
+
+# ---------------------------------------------------------------------------
+# Bridges — their own file, so existing roads files stay valid
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unmerged_edges() -> gpd.GeoDataFrame:
+    """Edges as osmnx returns them unmerged: one bridge piece, one plain road."""
+    return gpd.GeoDataFrame(
+        {
+            "highway": ["primary", "primary"], "bridge": ["yes", None],
+            "geometry": [LineString([(0, 0), (1, 1)]), LineString([(1, 1), (2, 2)])],
+        },
+        crs="EPSG:4326",
+    )
+
+
+def test_load_bridges_keeps_only_bridge_pieces_and_caches_them(tmp_path, unmerged_edges):
+    """An area with no layer tags at all still gets a layer column."""
+    # Arrange
+    with mock.patch.object(osm_loader.ox, "graph_from_bbox", autospec=True) as graph, \
+            mock.patch.object(osm_loader.ox, "graph_to_gdfs", autospec=True,
+                              return_value=unmerged_edges):
+        # Act
+        cold = load_bridges(_BBOX, tmp_path)
+        warm = load_bridges(_BBOX, tmp_path)
+
+    # Assert
+    graph.assert_called_once()
+    assert graph.call_args.kwargs["simplify"] is False
+    assert cold["bridge"].tolist() == warm["bridge"].tolist() == ["yes"]
+    assert cold["layer"].isna().all()
+
+
+@pytest.mark.parametrize("error", [
+    requests.ConnectionError, requests.ReadTimeout, ResponseStatusCodeError,
+    InsufficientResponseError,
+])
+def test_load_bridges_failed_download_returns_none_and_caches_nothing(tmp_path, error):
+    """However the download fails, the caller is told and can try again later."""
+    # Arrange
+    with mock.patch.object(osm_loader.ox, "graph_from_bbox", autospec=True, side_effect=error):
+        # Act
+        bridges = load_bridges(_BBOX, tmp_path)
+
+    # Assert
+    assert bridges is None
+    assert list((tmp_path / "osm").iterdir()) == []
+
+
+def test_load_bridges_offline_does_not_wait_and_restores_osmnx_settings(tmp_path):
+    """osmnx itself runs here: with its rate limit on, it would sleep 60 s offline."""
+    # Arrange
+    settings = osm_loader.ox.settings
+    before = (settings.useful_tags_way, settings.overpass_rate_limit)
+    with mock.patch("requests.get", autospec=True, side_effect=requests.ConnectionError), \
+            mock.patch("requests.post", autospec=True,
+                       side_effect=requests.ConnectionError) as post, \
+            mock.patch("time.sleep", autospec=True) as sleep:
+        # Act
+        bridges = load_bridges(_BBOX, tmp_path)
+
+    # Assert
+    assert bridges is None
+    post.assert_called_once()
+    assert sum(call.args[0] for call in sleep.call_args_list) == 0
+    assert (settings.useful_tags_way, settings.overpass_rate_limit) == before
+
+
+def test_load_bridges_interrupted_write_leaves_no_file(tmp_path, unmerged_edges):
+    """A write that dies halfway must not leave a file that breaks the next load."""
+    # Arrange
+    def write_half(gdf, path, **kwargs):
+        """Write some bytes, then fail."""
+        Path(path).write_bytes(b"half a file")
+        raise KeyboardInterrupt
+
+    with mock.patch.object(osm_loader, "_download_bridges", autospec=True,
+                           return_value=unmerged_edges.assign(layer=None)):
+        with mock.patch.object(gpd.GeoDataFrame, "to_file", autospec=True,
+                               side_effect=write_half), pytest.raises(KeyboardInterrupt):
+            load_bridges(_BBOX, tmp_path)
+
+        # Act
+        bridges = load_bridges(_BBOX, tmp_path)
+
+    # Assert
+    assert len(bridges) == 2
+    assert [path.suffix for path in (tmp_path / "osm").iterdir()] == [".gpkg"]
+
+
+def test_load_roads_reads_a_file_without_bridge_columns_and_leaves_it_alone(tmp_path):
+    """A roads file written before bridges existed loads without a download."""
+    # Arrange
+    path = _cache_path(tmp_path, "roads", _BBOX, osm_loader._ROADS_PARAMS)
+    _save_to_gpkg(_make_roads_gdf(["primary"]), path, keep_cols=["geometry", "highway"])
+    before = path.read_bytes()
+
+    with mock.patch.object(osm_loader, "_download_roads", autospec=True) as download:
+        # Act
+        roads = load_roads(_BBOX, tmp_path)
+
+    # Assert
+    download.assert_not_called()
+    assert roads["highway"].tolist() == ["primary"]
+    assert path.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------

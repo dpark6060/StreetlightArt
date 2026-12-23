@@ -7,8 +7,9 @@ strength) is a pure function of the config plus the random draw it was placed
 with. The table stores those draws, so an edit to any of those values is a
 vectorized re-evaluation over all lights instead of a 3 s re-placement.
 
-Placed heights are above the ground; the table also holds the terrain height
-under each light (``ground_z``), added when positions are evaluated.
+Placed heights are above the ground; the table also holds the height of the
+terrain or bridge deck under each light (``ground_z``), added when positions are
+evaluated.
 
 ``evaluate`` produces exactly what ``gpu_scene.pack_pool_lights`` and
 ``pack_sprites`` produce from the LightSource objects on flat ground (tests
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..camera.camera import Camera
-from ..config.schema import SceneConfig
+from ..config.schema import AtmosphereConfig, SceneConfig
 from ..models.car import CAR_LIGHT_SIZE_M
 from ..models.commercial import (
     PARKING_CORE_SIZE_M,
@@ -37,6 +38,7 @@ from ..rendering.color_space import srgb_to_linear
 from ..rendering.illumination_pass import REFERENCE_POLE_HEIGHT_M
 from ..rendering.light_pass import MIN_GLOW_RADIUS_PX
 from ..rendering.render_utils import compute_focal_length
+from ..scene.bridge_decks import MIN_LIFT_M, BridgeDecks, get_raised_share
 from ..utils.colors import kelvin_to_rgb
 from .gpu_scene import (
     POOL_CONE,
@@ -52,9 +54,30 @@ STREETLIGHT, PARKING, SIGN, STOREFRONT, CAR_POINT, CAR_CONE = range(6)
 # A pool's decal box reaches this far above and below the ground at its light
 # on flat ground, plus its reach times the terrain's steepest slope.
 DECAL_GROUND_MARGIN_M: float = 1.0
+# A light on a raised road reaches at least this far instead: where surface_match
+# in city_decals.wgsl has faded to nothing along the deck.
+DECAL_DECK_MARGIN_M: float = 2.5
+DECAL_DECK_SLOPE: float = 0.15
+
+# City pool record: a PoolLight plus the light's raised share (0 on the ground,
+# 1 on a deck of its own).
+CITY_POOL_FLOATS: int = POOL_LIGHT_FLOATS + 1
 
 _KIND_BY_TAG = {"streetlight": STREETLIGHT, "parking": PARKING, "sign": SIGN,
                 "storefront": STOREFRONT}
+
+# fs_sprite draws a core of radius r as clamp(r - d + 0.5, 0, 1), which adds
+# pi * (r^2 + 1/12) px^2 of light for r >= 0.5: the 1/12 is its soft edge.
+_CORE_EDGE_PX2: float = 1.0 / 12.0
+
+# A glow is radial inside a square, so its light is eight equal wedges; these
+# are the Gauss-Legendre directions and weights across one wedge (0 to 45 deg).
+_WEDGE_NODES, _WEDGE_NODE_WEIGHTS = np.polynomial.legendre.leggauss(8)
+_WEDGE_ANGLES: np.ndarray = (_WEDGE_NODES + 1.0) * math.pi / 8.0
+_WEDGE_WEIGHTS: np.ndarray = _WEDGE_NODE_WEIGHTS * math.pi / 8.0
+
+# Steps in the table of the glow tail's radial integral.
+_TAIL_TABLE_STEPS: int = 4096
 
 
 @dataclass
@@ -72,7 +95,10 @@ class LightTable:
         color: (N, 3) fixed sRGB color for palette-picked kinds (0-255).
         headlight: (N,) True when a car point shows headlights to the camera.
         direction: (N, 2) car travel direction (cones).
-        ground_z: (N,) terrain height under each light.
+        road: (N,) index of the road a streetlight or car is on, else -1.
+        ground_z: (N,) height of the surface each light stands on: the
+            terrain, or its road's deck where that is raised.
+        lift: (N,) how far that surface is above the terrain; 0 on the ground.
         ground_slope: The terrain's steepest slope (rise over run).
     """
 
@@ -85,7 +111,9 @@ class LightTable:
     color: np.ndarray
     headlight: np.ndarray
     direction: np.ndarray
+    road: np.ndarray
     ground_z: np.ndarray
+    lift: np.ndarray
     ground_slope: float
 
     def __len__(self) -> int:
@@ -115,23 +143,52 @@ def _u(value: float, lo: float, hi: float) -> float:
     return min(max((value - lo) / (hi - lo), 0.0), 1.0)
 
 
-def set_light_ground(table: LightTable, terrain: Terrain) -> LightTable:
-    """The same lights standing on a different terrain.
+def _get_surface(
+    xy: np.ndarray, road: np.ndarray, terrain: Terrain, decks: BridgeDecks
+) -> t.Tuple[np.ndarray, np.ndarray]:
+    """Height of the surface under each light, and how far it is above the terrain.
+
+    Args:
+        xy (np.ndarray): (N, 2) light positions.
+        road (np.ndarray): (N,) road index of each light, or -1.
+        terrain (Terrain): The ground.
+        decks (BridgeDecks): The raised roads.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: (N,) heights and (N,) lifts, in meters.
+    """
+    surface = terrain.get_heights(xy)
+    lift = np.zeros(len(xy))
+    rows = np.flatnonzero(np.isin(road, list(decks.profiles)))
+    rows = rows[np.argsort(road[rows], kind="stable")]
+    roads, starts = np.unique(road[rows], return_index=True)
+    for index, on_road in zip(roads.tolist(), np.split(rows, starts[1:])):
+        road_z, road_lift = decks.profiles[index].get_surface(xy[on_road])
+        raised = road_lift > MIN_LIFT_M
+        surface[on_road[raised]] = road_z[raised]
+        lift[on_road[raised]] = road_lift[raised]
+    return surface, lift
+
+
+def set_light_ground(table: LightTable, terrain: Terrain, decks: BridgeDecks) -> LightTable:
+    """The same lights standing on a different terrain and its bridges.
 
     Args:
         table (LightTable): Placed lights.
         terrain (Terrain): Ground to stand them on.
+        decks (BridgeDecks): Raised roads; their own lights and cars stand on them.
 
     Returns:
-        LightTable: A copy with the ground height under each light.
+        LightTable: A copy with the surface height under each light.
     """
+    ground_z, lift = _get_surface(table.xyz[:, :2], table.road, terrain, decks)
     return dataclasses.replace(
-        table, ground_z=terrain.get_heights(table.xyz[:, :2]), ground_slope=terrain.max_slope,
+        table, ground_z=ground_z, lift=lift, ground_slope=terrain.max_slope,
     )
 
 
 def build_light_table(
-    scene: t.Any, config: SceneConfig, camera: Camera, terrain: Terrain
+    scene: t.Any, config: SceneConfig, camera: Camera, terrain: Terrain, decks: BridgeDecks
 ) -> LightTable:
     """Build the table from a placed scene standing on a terrain.
 
@@ -143,13 +200,14 @@ def build_light_table(
         config (SceneConfig): The config the scene was placed with.
         camera (Camera): Render camera (car facing).
         terrain (Terrain): Ground under the scene.
+        decks (BridgeDecks): The scene's raised roads.
 
     Returns:
         LightTable: The table.
     """
     lights = config.lights
     rows_kind, rows_group, rows_xyz, rows_uh, rows_ub = [], [], [], [], []
-    rows_color, rows_head, rows_dir = [], [], []
+    rows_color, rows_head, rows_dir, rows_road = [], [], [], []
     groups: t.List[t.Tuple[str, int]] = []
     group_index: t.Dict[t.Tuple[str, int], int] = {}
 
@@ -187,6 +245,7 @@ def build_light_table(
         rows_color.append(light.color)
         rows_head.append(False)
         rows_dir.append((0.0, 0.0))
+        rows_road.append(light.tag.road)
 
     cars = lights.cars
     forward = camera.get_forward()
@@ -205,6 +264,7 @@ def build_light_table(
             rows_color.append(pair.headlight_color if head else pair.taillight_color)
             rows_head.append(head)
             rows_dir.append(direction)
+        rows_road.extend([pair.road] * (len(points) + 1))
         rows_kind.append(CAR_CONE)
         rows_group.append(-1)
         rows_xyz.append(cone.position)
@@ -215,6 +275,8 @@ def build_light_table(
         rows_dir.append(direction)
 
     xyz = np.array(rows_xyz, dtype=np.float64).reshape(-1, 3)
+    road = np.array(rows_road, dtype=np.int64)
+    ground_z, lift = _get_surface(xyz[:, :2], road, terrain, decks)
     return LightTable(
         kind=np.array(rows_kind, dtype=np.int8),
         group=np.array(rows_group, dtype=np.int32),
@@ -225,7 +287,9 @@ def build_light_table(
         color=np.array(rows_color, dtype=np.float64).reshape(-1, 3),
         headlight=np.array(rows_head, dtype=bool),
         direction=np.array(rows_dir, dtype=np.float64).reshape(-1, 2),
-        ground_z=terrain.get_heights(xyz[:, :2]),
+        road=road,
+        ground_z=ground_z,
+        lift=lift,
         ground_slope=terrain.max_slope,
     )
 
@@ -341,19 +405,114 @@ def _linear(rgb: np.ndarray) -> np.ndarray:
     return srgb_to_linear((rgb / 255.0).astype(np.float32))
 
 
+def _get_tail_integral(reach: np.ndarray, exponent: float) -> np.ndarray:
+    """The glow tail's radial integral: v / (1 + v^exponent) from 0 to each reach.
+
+    Args:
+        reach (np.ndarray): Upper limits, in knee radii.
+        exponent (float): The tail's wing exponent.
+
+    Returns:
+        np.ndarray: The integral for each reach, same shape.
+    """
+    step = float(reach.max()) / _TAIL_TABLE_STEPS
+    grid = np.arange(_TAIL_TABLE_STEPS + 1) * step
+    values = grid / (1.0 + grid ** exponent)
+    table = np.concatenate([[0.0], np.cumsum((values[1:] + values[:-1]) / 2.0 * step)])
+    # The grid is even, so each reach indexes it directly; np.interp searches
+    # the grid per point, which was most of the match's time over a city's glows.
+    position = reach / step
+    below = np.minimum(position.astype(np.int64), _TAIL_TABLE_STEPS - 1)
+    return table[below] + (position - below) * (table[below + 1] - table[below])
+
+
+def _get_glow_light(glow_px: np.ndarray, atmos: AtmosphereConfig) -> np.ndarray:
+    """Light each glow adds to a frame per unit of its peak, in px^2.
+
+    This is fs_sprite's glow (its sigma and knee floors, its square cutoff)
+    summed over the pixels it covers. The cutoff's half-frame cap is left out:
+    it only binds for a light a few meters from the camera.
+
+    Args:
+        glow_px (np.ndarray): (G,) glow radii in pixels, all above 0.
+        atmos (AtmosphereConfig): Glow shape settings.
+
+    Returns:
+        np.ndarray: (G,) light per unit of glow peak.
+    """
+    sigma = np.maximum(glow_px / 2.0 * atmos.glow_falloff_steepness, 0.5)[:, None]
+    knee = np.maximum(glow_px * 0.5, 1.0)[:, None]
+    margin = (np.floor(glow_px * atmos.glow_cutoff_mult) + 2.0)[:, None]
+    # Distance from the center to the square's edge along each wedge direction.
+    edge = margin / np.cos(_WEDGE_ANGLES)[None, :]
+    gaussian = sigma ** 2 * (1.0 - np.exp(-(edge ** 2) / (2.0 * sigma ** 2)))
+    tail = knee ** 2 * _get_tail_integral(edge / knee, atmos.glow_wing_exponent)
+    strength = atmos.glow_tail_strength
+    radial = (1.0 - strength) * gaussian + strength * tail
+    return 8.0 * (radial * _WEDGE_WEIGHTS).sum(axis=1)
+
+
+def _match_reference_frame(
+    sprites: np.ndarray, scale: float, atmos: AtmosphereConfig
+) -> np.ndarray:
+    """Sprites sized for a reference frame, for a frame ``scale`` times as wide.
+
+    Every core and glow keeps the share of the frame's light it has in the
+    reference frame, so the two frames have the same light level. Sizes scale
+    with the frame down to what fs_sprite draws (a 1 px core, the glow's sigma
+    and knee floors); brightness makes up the rest.
+
+    Args:
+        sprites (np.ndarray): (S, SPRITE_FLOATS) sprites sized for the
+            reference frame.
+        scale (float): This frame's width over the reference frame's.
+        atmos (AtmosphereConfig): Glow shape settings.
+
+    Returns:
+        np.ndarray: (S, SPRITE_FLOATS) sprites for this frame.
+    """
+    out = sprites.copy()
+    core_px = sprites[:, 7].astype(np.float64)
+    out[:, 7] = np.maximum(1.0, core_px * scale)
+    drawn_core_px = out[:, 7].astype(np.float64)
+    core_share = (core_px ** 2 + _CORE_EDGE_PX2) / (drawn_core_px ** 2 + _CORE_EDGE_PX2)
+    out[:, 8] = sprites[:, 8] * scale ** 2 * core_share
+
+    glowing = np.flatnonzero(sprites[:, 9] > 0.0)
+    if len(glowing) == 0:
+        return out
+    glow_px = sprites[glowing, 9].astype(np.float64)
+    out[glowing, 9] = glow_px * scale
+    drawn_glow_px = out[glowing, 9].astype(np.float64)
+    glow_share = _get_glow_light(glow_px, atmos) / _get_glow_light(drawn_glow_px, atmos)
+    out[glowing, 10] = sprites[glowing, 10] * scale ** 2 * glow_share
+    return out
+
+
 def evaluate(
-    table: LightTable, config: SceneConfig, camera: Camera, width: int
+    table: LightTable,
+    config: SceneConfig,
+    camera: Camera,
+    width: int,
+    reference_width: t.Optional[int] = None,
 ) -> t.Tuple[np.ndarray, np.ndarray]:
     """Pool decal records and sprite instances for the current config.
+
+    Sprite sizes have pixel floors (a 1 px core, no glow under
+    MIN_GLOW_RADIUS_PX), so the light they add to a frame depends on its
+    width. ``reference_width`` takes that out: sprites are sized as a frame
+    that wide draws them, then redrawn for this frame with the same light.
 
     Args:
         table (LightTable): Placed lights.
         config (SceneConfig): Current config.
         camera (Camera): Render camera.
         width (int): Output width in pixels (focal length for sprites).
+        reference_width (int, optional): Width of the frame whose light level
+            the sprites match; None sizes them for ``width`` alone.
 
     Returns:
-        tuple[np.ndarray, np.ndarray]: ((K, POOL_LIGHT_FLOATS) pools,
+        tuple[np.ndarray, np.ndarray]: ((K, CITY_POOL_FLOATS) pools,
         (S, SPRITE_FLOATS) sprites), float32.
     """
     attrs = _attributes(table, config)
@@ -367,20 +526,26 @@ def evaluate(
     peak = (atmos.illumination_brightness / 255.0) * attrs.intensity * effective
     physical = attrs.model == POOL_PHYSICAL
     peak[physical] *= (REFERENCE_POLE_HEIGHT_M / attrs.z[physical]) ** 2
-    pools = np.zeros((int(has_pool.sum()), POOL_LIGHT_FLOATS), dtype=np.float32)
+    pools = np.zeros((int(has_pool.sum()), CITY_POOL_FLOATS), dtype=np.float32)
     pools[:, 0:3] = pos[has_pool]
     pools[:, 3] = attrs.model[has_pool]
     pools[:, 4:7] = linear[has_pool]
     pools[:, 7] = peak[has_pool]
     pools[:, 8:12] = attrs.a[has_pool]
     pools[:, 12:14] = attrs.b[has_pool, 0:2]
-    # Decal box: ground height at the light, and how far it reaches up and down.
-    reach = np.where(attrs.model == POOL_DIRECTIONAL, attrs.a[:, 2], attrs.a[:, 0])
+    # Decal box: surface height at the light, and how far it reaches up and down.
+    reach = np.where(attrs.model == POOL_DIRECTIONAL, attrs.a[:, 2], attrs.a[:, 0])[has_pool]
     pools[:, 14] = table.ground_z[has_pool]
-    pools[:, 15] = DECAL_GROUND_MARGIN_M + reach[has_pool] * table.ground_slope
+    pools[:, 15] = DECAL_GROUND_MARGIN_M + reach * table.ground_slope
+    raised = get_raised_share(table.lift[has_pool])
+    on_deck = raised > 0.0
+    pools[on_deck, 15] = np.maximum(
+        pools[on_deck, 15], DECAL_DECK_MARGIN_M + reach[on_deck] * DECAL_DECK_SLOPE)
+    pools[:, 16] = raised
 
     visible = attrs.emits_core & (effective >= atmos.min_brightness_threshold)
-    focal = compute_focal_length(camera, width)
+    sized_for = width if reference_width is None else reference_width
+    focal = compute_focal_length(camera, sized_for)
     d = distance[visible]
     glow_m = attrs.glow_radius[visible]
     if atmos.glow_expansion_enabled:
@@ -396,4 +561,6 @@ def evaluate(
     sprites[:, 8] = eff
     sprites[:, 9] = glow_px
     sprites[:, 10] = (atmos.glow_max_alpha / 255.0) * eff
+    if reference_width is not None:
+        sprites = _match_reference_frame(sprites, width / reference_width, atmos)
     return pools, sprites

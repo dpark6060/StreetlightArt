@@ -12,7 +12,8 @@ pops up over the view. Every edit shows up on the next frame or within a few
 seconds. **Edit > Undo** takes back the last change, and each panel's
 **Revert** button puts that panel back the way it was when you opened it.
 **File > Save** writes the TOML, **File > Save As...** writes it somewhere new,
-and **File > Export** renders a print-size PNG of the current view.
+and **File > Export** renders a print-size PNG of the current view. Save,
+Save As, Export and Undo have [keyboard shortcuts](#keyboard-shortcuts).
 
 This is the main tool for dialing in the look on the real city. Use
 [`tune`](tune.md) to get one fixture right up close, and
@@ -38,7 +39,8 @@ the GPU before the window shows.
 
 ## Camera
 
-The view starts at the config camera.
+The view starts at the config camera. With [terrain](#terrain) on, the camera
+also stays above the ground.
 
 | Input | Action |
 | --- | --- |
@@ -58,16 +60,51 @@ for the config camera, so they can look off from far-orbited views.
 
 | Menu | Items |
 | --- | --- |
-| File | **Save to `<file>`** (writes through `write_config`; disabled with no config file), **Save As...** (see [Saving](#saving)), **Export (`<quality>`)** (renders the current orbit view offscreen at the `--quality` preset size to `output/<region_name>_studio_<YYYYmmdd_HHMMSS>.png`, always High view quality) |
-| Edit | **Undo**: takes back the last change (see [Undo and Revert](#undo-and-revert)). Disabled when there is nothing to undo |
+| File | **Save to `<file>`** (Cmd+S; writes through `write_config`; disabled with no config file), **Save As...** (Cmd+Shift+S; see [Saving](#saving)), **Export (`<quality>`)** (Cmd+E; renders the current orbit view offscreen at the `--quality` preset size to `output/<region_name>_studio_<YYYYmmdd_HHMMSS>.png`, always High view quality) |
+| Edit | **Undo** (Cmd+Z): takes back the last change (see [Undo and Revert](#undo-and-revert)). Disabled when there is nothing to undo |
 | Streetlights | A submenu per road class (Highway, Highway ramp, Major road, Collector, Residential, Service) with **All pools** (when the class has more than one pool), **Unlit share** (when it has one), and **Pool 0**, **Pool 1**, ... |
 | Commercial | Parking lots, Signs, Storefronts |
 | Cars | Headlights, Taillights, Traffic (per-class car spacing, lamp separation) |
-| Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs**. Only when the config has `[buildings]` |
+| Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs** (colors, shading). **Surface**: Reflectance, how much light walls and roofs catch from nearby streetlights, parking lights and headlights (re-renders live). Only when the config has `[buildings]` |
 | Ground | Ground and road colors, **Terrain** (on/off, vertical exaggeration; see [Terrain](#terrain)) |
 | Scene | Ground pools (pool brightness, knee, citywide color shift), Atmosphere, Glow, Grade and sky (exposure, tone map, vignette, stars) |
-| View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. Session only, not saved |
+| View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. **Match export brightness** (see [Matching the export's brightness](#matching-the-exports-brightness)). Session only, not saved |
 | Window | Close all panels |
+
+### Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Cmd+S | File > Save |
+| Cmd+Shift+S | File > Save As... |
+| Cmd+E | File > Export |
+| Cmd+Z | Edit > Undo |
+
+The keys are shown beside each menu item. Off macOS, use Ctrl in place of Cmd.
+A shortcut does exactly what its menu item does, and does nothing while the
+item is greyed out (Save with no config file, Save As while its dialog is open,
+Undo with nothing to undo). While you are typing in a text field, Cmd+Z undoes
+the typing and leaves Studio's changes alone; Cmd+S and Cmd+E still work.
+
+### Matching the export's brightness
+
+The live view is brighter than an export of the same look. A far lamp is never
+drawn smaller than one pixel, and one pixel is a much bigger part of the window
+than of an 8K export. The same goes for the horizon glow band, which is set in
+pixels. At 1600x900 the live view has about 3.5 to 8 times the export's light
+from lamps, pools and windows together.
+
+**View > Match export brightness** (off by default) draws the live view with
+the light level of an export at the `--quality` size Studio was started with:
+far lamps get dimmer, small glows the export draws come back, and the horizon
+band gets thinner. The status bar shows "export brightness" while it is on.
+It only changes the view. It is not saved, Undo ignores it, and Export writes
+the same picture either way. Orbiting is a little slower with it on (each
+light re-evaluation takes about 53 ms instead of 39 ms on Rochester).
+
+With it on, total light is within about 1% of the export's. The picture's mean
+pixel value stays 2 to 4% above the export's, because a small view averages
+light before the tone map instead of after.
 
 ## Settings panels
 
@@ -134,7 +171,9 @@ most ramps, still pick per segment.
 
 ### Terrain
 
-**Ground > Terrain** turns real ground elevation on and off and sets the vertical exaggeration ([`[terrain]`](../config.md#terrain)). The ground, roads, buildings, and lights then follow the hills, and hills hide what's behind them. A change rebuilds the geometry in the background like a color edit. The first time a place turns terrain on, the elevation tiles download (about 10 MB), which takes longer. Heights are meters above sea level, so the ground rises toward the camera; you may need to raise the camera altitude in the config. The orbit pivot stays at the config target's height, so zooming in close can pass through a hill.
+**Ground > Terrain** turns real ground elevation on and off and sets the vertical exaggeration ([`[terrain]`](../config.md#terrain)). The ground, roads, buildings, and lights then follow the hills, hills hide what's behind them, and bridges rise over what they cross. A change rebuilds the geometry in the background like a color edit. The first time a place turns terrain on, the elevation tiles download (about 10 MB), which takes longer. Heights are meters above sea level, so the ground rises toward the camera; you may need to raise the camera altitude in the config.
+
+With terrain on, the pivot is the ground at the center of the view and follows the ground as you pan. The camera stays at least one near-plane distance (`camera.near`) above the ground: where an orbit or zoom would enter a hill, it rides over it. A camera that opens lower than that starts where it is and gains the clearance as it climbs. Studio still opens at the config camera, unless that camera is under the ground, in which case it opens above it.
 
 ### Saving
 

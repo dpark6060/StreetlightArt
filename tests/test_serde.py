@@ -250,6 +250,18 @@ def test_window_config_round_trips_ranges_as_lists(windows_data):
     assert as_dict == windows_data
 
 
+def test_window_style_without_pitch_fill_loads_with_it_off(windows_data):
+    """A style the user added before the setting existed has no default to merge from."""
+    # Arrange
+    del windows_data["styles"]["commercial"]["pitch_fill"]
+
+    # Act
+    style = dataclass_from_dict(WindowStyle, windows_data["styles"]["commercial"])
+
+    # Assert
+    assert style.pitch_fill == FloatRange(0.0, 0.0)
+
+
 def test_range_with_lo_above_hi_raises(windows_data):
     # Arrange
     windows_data["styles"]["commercial"]["width_m"] = [3.0, 1.0]

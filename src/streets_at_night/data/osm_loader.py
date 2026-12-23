@@ -1,12 +1,18 @@
-"""Download and cache OSM road, land use, and building data via osmnx."""
+"""Download and cache OSM road, bridge, land use, and building data via osmnx."""
 
+import contextlib
 import hashlib
+import logging
+import tempfile
 import typing as t
 from pathlib import Path
 
 import geopandas as gpd
 import osmnx as ox
+import requests
+from osmnx._errors import InsufficientResponseError, ResponseStatusCodeError
 
+log = logging.getLogger(__name__)
 
 # Bump whenever keep-cols or on-disk normalization change, so stale caches
 # written by an older version of this module are bypassed automatically.
@@ -47,6 +53,38 @@ def load_roads(bbox: t.Tuple[float, float, float, float], cache_dir: Path) -> gp
         return gpd.read_file(cache_path)
     gdf = _download_roads(bbox)
     _save_to_gpkg(gdf, cache_path, keep_cols=_ROADS_KEEP_COLS)
+    return gpd.read_file(cache_path)
+
+
+def load_bridges(
+    bbox: t.Tuple[float, float, float, float], cache_dir: Path
+) -> t.Optional[gpd.GeoDataFrame]:
+    """Load the road network's bridge pieces: one two-point line per OSM node pair.
+
+    They have their own cache file, so roads files written before bridges were
+    needed keep working unchanged. osmnx rebuilds the network from its saved
+    response when it has one, and downloads only when it doesn't.
+
+    Args:
+        bbox (tuple): (north, south, east, west) bounding box in WGS84 degrees.
+        cache_dir (Path): Region cache directory; osm/ and osmnx/ subdirs are
+            created automatically.
+
+    Returns:
+        GeoDataFrame | None: Pieces with ``bridge`` and ``layer`` tags, or None
+        when they aren't cached and the download fails.
+    """
+    _configure_osmnx_cache(cache_dir)
+    cache_path = _cache_path(cache_dir, "bridges", bbox, _ROADS_PARAMS)
+    if not cache_path.exists():
+        try:
+            gdf = _download_bridges(bbox)
+        except (
+            requests.RequestException, ResponseStatusCodeError, InsufficientResponseError
+        ) as error:  # the roads still draw, on the ground
+            log.warning("Bridge download failed: %s", error)
+            return None
+        _save_to_gpkg(gdf, cache_path, keep_cols=_BRIDGES_KEEP_COLS)
     return gpd.read_file(cache_path)
 
 
@@ -110,6 +148,47 @@ def _download_roads(bbox: t.Tuple[float, float, float, float]) -> gpd.GeoDataFra
     return edges
 
 
+def _download_bridges(bbox: t.Tuple[float, float, float, float]) -> gpd.GeoDataFrame:
+    """Get the unmerged edges of the road network that are tagged as bridges.
+
+    The same query as _download_roads, so osmnx answers both from one response.
+
+    Args:
+        bbox (tuple): (north, south, east, west) — our internal convention.
+
+    Returns:
+        GeoDataFrame: Bridge edges with ``bridge`` and ``layer`` columns.
+    """
+    north, south, east, west = bbox
+    with _bridge_settings():
+        graph = ox.graph_from_bbox(
+            bbox=(west, south, east, north),
+            network_type=_ROADS_PARAMS["network_type"],
+            simplify=False,
+        )
+    edges = ox.graph_to_gdfs(graph, nodes=False)
+    # A tag no way in the area has gets no column at all.
+    edges = edges.reindex(columns=edges.columns.union(["bridge", "layer"]))
+    return edges[edges["bridge"].notna()]
+
+
+@contextlib.contextmanager
+def _bridge_settings() -> t.Iterator[None]:
+    """osmnx settings for the bridge query, put back afterwards.
+
+    Keeps the ``layer`` tag, which osmnx drops by default, and skips asking the
+    server how long to wait: offline, that question alone costs 60 s.
+    """
+    tags, rate_limit = ox.settings.useful_tags_way, ox.settings.overpass_rate_limit
+    ox.settings.useful_tags_way = [*tags, "layer"]
+    ox.settings.overpass_rate_limit = False
+    try:
+        yield
+    finally:
+        ox.settings.useful_tags_way = tags
+        ox.settings.overpass_rate_limit = rate_limit
+
+
 def _download_land_use(bbox: t.Tuple[float, float, float, float]) -> gpd.GeoDataFrame:
     """Download land use features from OSM.
 
@@ -161,6 +240,8 @@ _BUILDINGS_KEEP_COLS: t.List[str] = [
     "building:levels",
 ]
 
+_BRIDGES_KEEP_COLS: t.List[str] = ["geometry", "bridge", "layer"]
+
 _ROADS_KEEP_COLS: t.List[str] = [
     "geometry",
     "highway",
@@ -196,7 +277,12 @@ def _save_to_gpkg(
         keep_cols = _FEATURES_KEEP_COLS
     present = [c for c in keep_cols if c in gdf.columns]
     to_save = _scalarize_list_cells(gdf[present].copy(), present)
-    to_save.to_file(path, driver="GPKG")
+    # Swapped in when complete, so a crash mid-write can't leave a partial file.
+    # A folder rather than a .tmp name: GDAL warns unless the name ends in .gpkg.
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        tmp = Path(folder) / path.name
+        to_save.to_file(tmp, driver="GPKG")
+        tmp.replace(path)
 
 
 def _scalarize_list_cells(gdf: gpd.GeoDataFrame, cols: t.List[str]) -> gpd.GeoDataFrame:

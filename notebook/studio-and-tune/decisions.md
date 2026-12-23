@@ -6,6 +6,75 @@ tags: [gpu, studio, tune, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## The orbit stands on the terrain (2026-12-22, uncommitted)
+
+The pivot used to stay at the config target's height, so a pan or zoom could
+put the camera inside a hill.
+
+- **The pivot is the ground at the center of the view.** On open, the line of
+  sight is traced to the terrain and the pivot moves there. The eye and the
+  direction don't change, so the opening view is still the config camera. The
+  config target itself is no good as a pivot: Rochester's is 655 m under the
+  ground, San Bernardino's 20 m. If the center is sky, or the ground there is
+  outside the zoom limits, the target stays the pivot.
+- **Pans add the change in ground height** under the pivot.
+- **The eye stays one near-plane distance above the ground.** Any lower and the
+  near plane cuts away the ground below the eye, which looks like being inside
+  it. It is raised only while over the hill; the orbit's own angles are kept.
+  A config camera above ground but lower than that opens where it is; its
+  clearance then grows with the height it reaches, up to the near plane
+  distance, and never shrinks, so the first drag doesn't jump. (First version
+  kept the low clearance all session, found in review.)
+- **An underground config camera is lifted** by the same rule, still aimed at
+  its target. San Bernardino's is 4.7 m under, so with near = 100 m Studio opens
+  105 m higher than `render --gpu` draws, turned 0.4 degrees. Open to the user:
+  a smaller lift would stay closer to the config view but show cut-away ground.
+- **Flat ground sets no limits**, so flat scenes and `tune` are unchanged.
+- **After a geometry rebuild** (terrain toggled or exaggerated) the same rule
+  runs again from the current view. Turning terrain off also keeps the displayed
+  view, including any height a hill was adding.
+
+## Shortcuts are the menu items, not a second path (2026-12-22, uncommitted)
+
+Cmd+S, Cmd+Shift+S, Cmd+E and Cmd+Z run Save, Save As, Export and Undo.
+
+- **One definition per item.** A `MenuAction` (`gpu/ui/shortcuts.py`) holds the
+  label, the keys, the enabled flag and the function. The menu draws it and the
+  key check reads it, so the keys can't do what a greyed-out item wouldn't
+  (Save with no config file, Save As while its dialog is up, Undo with nothing
+  to undo). No item is disabled by a running background job today; if one
+  becomes so, its keys follow. Rejected: a key handler beside the menu code
+  (two copies of every enabled rule).
+- **Picked actions run after the panels**, where Undo already ran, because
+  Undo replaces the objects the frame's panels point at. Save and Export moved
+  there with it and now see the frame's edits.
+- **Cmd is ImGui's Ctrl on macOS.** rendercanvas reports Cmd as "Meta", the
+  wgpu ImGui backend sends that as the Super key, and Dear ImGui swaps Super
+  and Ctrl when `io.config_mac_osx_behaviors` is on (its default on macOS).
+  So the chord is `Key.mod_ctrl | key` on every platform: Cmd on a Mac, Ctrl
+  elsewhere, and Ctrl+S on a Mac does nothing. Checked against the installed
+  libraries with key events in a headless ImGui context, not on screen.
+- **Typing keeps its own keys.** Shortcuts go through `imgui.shortcut` with a
+  global route, which loses to an active item that uses the same chord. Cmd+Z
+  in an active text field undoes the typing and Studio's Undo doesn't run.
+  Cmd+S and Cmd+E still work while typing (a text field has no use for them),
+  as they do in other Mac apps. Rejected: turning every shortcut off while a
+  text field is active (Cmd+S would do nothing with no sign why), and reading
+  the keys directly (fires Studio's Undo on top of the field's).
+- A route has to be claimed the frame before the keys go down, so every
+  action is asked about every frame, enabled or not.
+- No redo, and no shortcuts for panels or the View menu (not asked).
+
+## "Match export brightness" is view state (2026-12-22, uncommitted)
+
+The live view is brighter than the export, and which look is right is still the
+user's open call ([GPU renderer decisions](../gpu-renderer/decisions.md)). The
+toggle doesn't settle it: off (the default) the live view is what it was; on,
+it takes the export's light level so a look can be judged without exporting.
+It is a field on `StudioApp`, never in the config: Save doesn't write it and
+Undo doesn't see it. Export and `render --gpu` are the same pixels either way.
+How the match is done is in the GPU renderer decisions.
+
 ## Undo by whole-config snapshots, Revert per panel, non-blocking Save As (2026-11-29, uncommitted)
 
 The user asked for Undo with about 10 changes of history, a Revert button on
@@ -21,7 +90,7 @@ config's name and location.
   old/new diffs (every panel kind would need its own recorder) and replacing
   the config object (three holders to re-point). Undo runs after the frame's
   panels because it replaces the nested objects those entries point at. No
-  redo, no keyboard shortcut (not asked).
+  redo. (Cmd+Z came on 2026-12-22, above.)
 - **Revert** copies only the panel's own fields from a config copy taken when
   the panel opened, so reverting Pool 0 leaves Pool 1 alone. Each `PanelEntry`
   carries `revert(config, saved)`; section panels find their section in the
@@ -48,7 +117,7 @@ understands as `FloatRange`, and converting every light config to ranges is a
 large migration. So a `PanelEntry` carries its own draw function: section
 panels and inspector panels sit side by side in one menu tree. Rejected:
 keeping the side panel alongside the menus (two ways to reach every setting).
-No keyboard shortcuts yet. Source: user request 2026-11-29; plan-07 §7.
+Source: user request 2026-11-29; plan-07 §7.
 
 ## Inspector popouts from schema metadata, for new panels (2026-11-29, uncommitted)
 

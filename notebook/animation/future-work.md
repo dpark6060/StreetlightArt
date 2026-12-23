@@ -8,11 +8,14 @@ timestamp: 2026-10-21T00:00:00Z
 
 ## Open
 
-- **Heat-haze depth ignores terrain.** `compute_depth_map` raycasts flat z = 0,
-  so over a terrain render near hills shimmer like far valley floor. Needs a
-  terrain-aware depth map (a one-time heightfield march at video size, or depth
-  saved by the GPU export).
-
+- **Haze depth inside a hill.** When the config camera is underground (San
+  Bernardino's, by 4.7 m), the GPU render shows the inside of the hillside and
+  the depth map disagrees with it by over 5% on 19% of the frame (32% of ground
+  pixels; median 124 m traced, 212 m drawn). 99.85% of those pixels are
+  near-black (level 10 of 255 or less), so little of the wrong shimmer can show.
+  Raising the camera above the ground avoids it.
+- **Haze depth has no buildings.** Terrain or flat, a building's pixels get the
+  distance of the ground behind them.
 - **`--duration` help text is wrong.** It says "2 cycles of the slowest haze
   layer"; the code uses one loop period, minimum 4 s (`main.py`,
   `animate_service.default_video_duration`).

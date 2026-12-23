@@ -18,11 +18,14 @@ class LightTag:
         group: Streetlight pool group: the StreetLightConfig attribute name
             (e.g. "highway", "residential").
         pool: Index into that group's pool-entry list, or -1.
+        road: Index in Scene.road_segments of the road a streetlight stands
+            on, or -1. On a bridge the light stands on that road's deck.
     """
 
     kind: str
     group: str = ""
     pool: int = -1
+    road: int = -1
 
 
 @dataclass

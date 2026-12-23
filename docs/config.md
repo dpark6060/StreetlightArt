@@ -49,7 +49,7 @@ The place file owns these top-level keys: `look`, `region_name`, `bounds`, `came
 
 Saving from devmode, `tune`, or `studio` splits the config back apart: place keys go to the place file, everything else to the look file. A look value the place file already overrides stays in the place file, so a city's override never leaks into the shared look. A config with no `look` key is self-contained and saves to one file.
 
-The shipped `scene_config.toml` (San Bernardino) and `scene_config_NewDevmode_Rochester.toml` both point at `looks/night.toml`.
+Shipped place files: `scene_config.toml` (San Bernardino, flat) and `scene_config_SanBernardino_Terrain.toml` (the same with [terrain](#terrain) on and a higher camera) point at `looks/night_v2.toml`; `scene_config_NewDevmode_Rochester.toml` points at `looks/night.toml`.
 
 ## `[camera]`
 
@@ -407,7 +407,7 @@ A soft knee applied once to the finished ground illumination map, taming blown-o
 
 ## `[buildings]`
 
-Extruded building masses (walls and roofs) from OSM footprints and residential house lots. Lit windows are configured in [`[windows]`](#windows). Omit the whole section, or set `enabled = false`, to skip buildings. Every key here is part of the scene cache key.
+Extruded building masses (walls and roofs) from OSM footprints and residential house lots. Lit windows are configured in [`[windows]`](#windows). Omit the whole section, or set `enabled = false`, to skip buildings. Every key here except `reflectance` is part of the scene cache key.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -418,6 +418,9 @@ Extruded building masses (walls and roofs) from OSM footprints and residential h
 | `wall_color` | str | `"#0B0A09"` | Base wall color |
 | `roof_color` | str | `"#080807"` | Roof color |
 | `face_shade_strength` | float | 0.2 | How different walls facing different directions look (a fixed moonlight cue) |
+| `reflectance` | float | 0.4 | How much light walls and roofs catch from nearby pools (0 to 1) |
+
+`reflectance` applies to `render`, `render --gpu` and Studio. Streetlights, parking lights and headlights wash the walls that face them, brightest near the ground and gone 6 m up, plus 0.15 m per meter between the wall and the light. A wall can end up brighter than the ground in front of it, since light from a distant pole meets it more squarely. A roof is lit only by lights above it. Signs, storefronts and taillights light only the ground, and buildings cast no shadows on each other. At 0, buildings stay dark. Above 0 the CPU `render` also stops ground pools from showing through the buildings in front of them, which it does at 0 (the GPU never shows them).
 
 Each building is classed `residential` or `commercial` at scene build: by its OSM `building` tag when the tag is specific (house, apartments, ... vs retail, office, ...), otherwise by whether it stands in a residential zone. The class and the building's height pick its window style.
 
@@ -455,7 +458,8 @@ One table per window style. A building uses the style whose `base` matches its c
 | `base` | str | `"residential"` or `"commercial"` |
 | `min_height_m` | float | Buildings this tall or taller use this style |
 | `floor_height_m` | range | Distance between window rows |
-| `width_m` / `height_m` | range | Window size. Width is capped at the pitch (width near pitch gives continuous ribbons), height at the floor height |
+| `width_m` / `height_m` | range | Window size. Width is capped at the pitch, height at the floor height |
+| `pitch_fill` | range | Windows are at least this share of the building's picked pitch wide. `[0.0, 0.0]` (the default, also when the key is missing): `width_m` alone decides. 0.9: long glass with thin dividers. 1: one unbroken band. The wider of `width_m` and `pitch_fill` wins, so keep `width_m` small to let the share decide |
 | `pitch_m` | range | Distance between window centers along a wall |
 | `side_margin_m` / `sill_margin_m` / `roof_margin_m` | range | Blank wall at wall ends, at ground level, and under the roof |
 | `lit_fraction` | float | Fraction of windows lit |
@@ -486,6 +490,26 @@ min_height_m = 20.0
 floor_height_m = [3.6, 4.0]
 # ... every other key, as in [windows.styles.commercial]
 ```
+
+#### Example: long bands of glass
+
+Office towers like the San Francisco Financial District at the end of a workday (`reference_photos/san-francisco_ferry_financial-district-towers.jpg`). Paste into the look file, or into a place file to change one city; keys left out keep their current values.
+
+```toml
+[windows.styles.commercial_highrise]
+pitch_m = [1.5, 6.0]
+width_m = [1.0, 1.0]            # small, so pitch_fill decides
+pitch_fill = [0.85, 1.0]
+height_m = [1.8, 2.4]
+side_margin_m = [0.3, 1.0]
+lit_fraction = 0.55             # office hours; the late-night default is 0.2
+floor_lit_correlation = 0.65
+floor_run_floors = [1.0, 4.0]
+color_temp_k = [2900.0, 5000.0]
+window_color_jitter_k = 250.0
+```
+
+Each pitch-wide piece of a band still lights on its own, so dark pieces break it up. For longer unbroken stretches raise `floor_lit_correlation`.
 
 ## `[atmosphere]`
 
@@ -543,16 +567,18 @@ Final grade applied once by the compositor (and the GPU composite shader) to the
 
 ## `[terrain]`
 
-Real ground elevation, for the GPU renderer only (`studio`, `render --gpu`). The CPU renderer, `preview`, and devmode stay flat, and `render` without `--gpu` exits with an error while terrain is on. A place-file section: the camera altitude is framed against the ground.
+Real ground elevation, for the GPU renderer (`studio`, `render --gpu`) and the depth `animate` scales its heat haze by. The CPU renderer, `preview`, and devmode stay flat, and `render` without `--gpu` exits with an error while terrain is on. A place-file section: the camera altitude is framed against the ground.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | bool | `false` | Off is flat ground at 0 m |
 | `vertical_exaggeration` | float | 1.0 | Multiplies every ground height |
 
-Heights are meters above sea level, the same scale as `camera.altitude_ft` (converted to meters), so turning terrain on raises the ground toward the camera by the local elevation. Re-check your camera altitude: San Bernardino's shipped camera (5186 ft) sits about 4 m below the mountainside under it.
+Heights are meters above sea level, the same scale as `camera.altitude_ft` (converted to meters), so turning terrain on raises the ground toward the camera by the local elevation. Re-check your camera altitude: the camera in `scene_config.toml` (5186 ft) sits about 5 m below the mountainside under it. For San Bernardino with terrain, use `scene_config_SanBernardino_Terrain.toml` (7483 ft, about 695 m above the ground).
 
-Elevation comes from the public AWS Terrain Tiles (Terrarium PNGs, no API key; USGS 3DEP in the US). The first use downloads 80–90 tiles (7–10 MB) into `<cache>/terrain/` and keeps the resampled grid there too (16 MB), so later loads read the cache. The ground is a 2048 × 2048 grid over a square reaching the camera's far plane on every side (about 59 m between points for a 60 km far plane). Roads, zone colors, and ground pools are painted onto it per pixel, buildings stand on the lowest ground under their footprint, and lights stand on the ground under them. Bridges follow the ground, and tunnels are drawn on the surface.
+Elevation comes from the public AWS Terrain Tiles (Terrarium PNGs, no API key; USGS 3DEP in the US). The first use downloads 80–90 tiles (7–10 MB) into `<cache>/terrain/` and keeps the resampled grid there too (16 MB), so later loads read the cache. The ground is a 2048 × 2048 grid over a square reaching the camera's far plane on every side (about 59 m between points for a 60 km far plane). Roads, zone colors, and ground pools are painted onto it per pixel, buildings stand on the lowest ground under their footprint, and lights stand on the ground under them. Tunnels are drawn on the surface.
+
+Bridges are decks of their own: straight from bank to bank, 6.5 m above any road they cross, stacked by OSM `layer`, with their streetlights and cars on top. The roads leading up to them rise to meet them. Bridge tags come from the OSM response saved when the roads were downloaded, so existing road data doesn't change. If that response is gone and downloading it again fails, the scene still loads, with bridges on the ground, and says so. With terrain off, bridges are painted flat like any other road.
 
 ## `[stars]`
 

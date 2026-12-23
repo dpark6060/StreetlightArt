@@ -32,6 +32,11 @@ class Terrain:
         return cls(origin, size, np.zeros((2, 2), dtype=np.float32))
 
     @property
+    def is_flat(self) -> bool:
+        """True when every grid point has the same height (terrain off)."""
+        return bool(self.heights.min() == self.heights.max())
+
+    @property
     def max_height(self) -> float:
         """Highest grid height in meters."""
         return float(self.heights.max())
@@ -53,7 +58,7 @@ class Terrain:
         Returns:
             (N,) heights in meters.
         """
-        h = self.heights.astype(np.float64)
+        h = self.heights
         rows, cols = h.shape
         gx = np.clip((xy[:, 0] - self.origin[0]) / self.spacing, 0.0, cols - 1.0)
         gy = np.clip((xy[:, 1] - self.origin[1]) / self.spacing, 0.0, rows - 1.0)
@@ -61,10 +66,11 @@ class Terrain:
         row = np.minimum(gy.astype(np.int64), rows - 2)
         u = gx - col
         v = gy - row
-        h00 = h[row, col]
-        h10 = h[row, col + 1]
-        h01 = h[row + 1, col]
-        h11 = h[row + 1, col + 1]
+        # Converted after indexing: the grid is far bigger than most queries.
+        h00 = h[row, col].astype(np.float64)
+        h10 = h[row, col + 1].astype(np.float64)
+        h01 = h[row + 1, col].astype(np.float64)
+        h11 = h[row + 1, col + 1].astype(np.float64)
         lower = h00 + u * (h10 - h00) + v * (h01 - h00)
         upper = h11 + (1.0 - u) * (h01 - h11) + (1.0 - v) * (h10 - h11)
         return np.where(u + v <= 1.0, lower, upper)

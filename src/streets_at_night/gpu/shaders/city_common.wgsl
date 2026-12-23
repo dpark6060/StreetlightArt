@@ -10,7 +10,7 @@ struct Frame {
     knee: vec4<f32>,            // x = knee_start, y = knee_max
     glow: vec4<f32>,            // x = steepness, y = wing exponent, z = tail strength, w = cutoff mult
     grade: vec4<f32>,           // x = 2^exposure, y = vignette strength, z = vignette radius, w = encode sRGB
-    grade2: vec4<f32>,          // x = 1 for ACES, 0 for clip
+    grade2: vec4<f32>,          // x = 1 for ACES, 0 for clip, y = building reflectance (0-1)
     haze: vec4<f32>,            // rgb = linear haze color, w = haze peak (0-1)
     atmos: vec4<f32>,           // x = extinction distance k (m), y = haze enabled, z = horizon half width (px), w = horizon peak
     horizon_color: vec4<f32>,   // rgb = linear horizon glow color
@@ -20,7 +20,23 @@ struct Frame {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
-// World position of a pixel from its depth (WebGPU clip depth in [0, 1]).
+// City depth is reversed: 1 at the near plane, 0 at the far plane, which is also
+// what the depth buffer is cleared to. Float precision is finest near 0, so far
+// surfaces stay apart even with a near plane of 1 m.
+const SKY_DEPTH: f32 = 0.0;
+
+// Albedo alpha of buildings while they catch light (reflectance above 0; else 0,
+// never lit): a roof, or a wall plus the angle it faces, -pi to pi. Above every
+// other surface: raised roads end at 2.
+const ROOF_SURFACE: f32 = 3.0;
+const WALL_SURFACE: f32 = 8.0;
+
+// Is a clip depth farther than the scene surface at its pixel?
+fn is_behind(depth: f32, scene_depth: f32) -> bool {
+    return depth < scene_depth;
+}
+
+// World position of a pixel from its (reversed) clip depth.
 fn world_from_depth(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
     let ndc = vec2<f32>(
         pixel.x / frame.viewport.x * 2.0 - 1.0,

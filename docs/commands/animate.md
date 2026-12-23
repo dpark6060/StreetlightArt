@@ -32,6 +32,7 @@ If `[heat_haze]` is missing or `enabled = false`, both modes print a message and
 | `--image` | `output/render.png` | Source image to animate |
 | `--width` | `1280` | Display window width |
 | `--height` | `720` | Display window height |
+| `--cache-dir` | `cache` | Where the elevation data is cached (both modes; read only when `[terrain]` is on) |
 
 ## Quick reference — record mode
 
@@ -99,7 +100,7 @@ This is the short version. The full physics derivation, math, diagrams, and refe
 
 The pipeline:
 
-1. **Per-pixel depth map.** Each screen pixel raycasts against the ground plane to get its atmospheric path length in meters. Sky pixels get a configurable fraction of the max-haze distance.
+1. **Per-pixel depth map.** Each screen pixel raycasts against the ground to get its atmospheric path length in meters. The ground is the terrain when [`[terrain]`](../config.md#terrain) is on, so near hills shimmer less than the valley behind them, and the flat plane otherwise. Sky pixels get a configurable fraction of the max-haze distance.
 2. **Multi-layer Kolmogorov phase screens.** N tall noise fields with the correct atmospheric power spectrum ($\Phi \propto k^{-11/3}$) are generated once at startup.
 3. **Frozen-flow advection.** Each layer slides through its phase screen at its own wind vector (Taylor's hypothesis — eddies advect with the wind faster than they evolve internally).
 4. **Depth-aware scaling.** The summed displacement field is scaled per-pixel by `(depth / max_distance)^exponent` so close objects barely shimmer and distant ones shimmer fully.
@@ -213,7 +214,7 @@ Older configs may still carry an `r0` key per layer. It is ignored: each phase s
 | Phase | Cost | When |
 | --- | --- | --- |
 | Phase screen generation | ~2 s for 6 screens at default size | Once at startup |
-| Depth map raycast | ~100 ms | Once at startup (animate) or per camera move (preview) |
+| Depth map raycast | ~100 ms (terrain, shallow views: ~0.5 s at 1080p, ~2 s at 4K; looking straight down at 4K: 5.4 s and 2.9 GB peak memory) | Once at startup (animate) or per camera move (preview) |
 | Per-frame warp | ~6 ms (≈150 fps) | Each frame, MPS backend |
 | Per-frame frozen-flow slide | ~45 ms | Each frame, numpy |
 

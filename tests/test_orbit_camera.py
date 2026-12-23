@@ -6,6 +6,7 @@ import pytest
 
 from streets_at_night.camera.camera import Camera
 from streets_at_night.gpu.orbit_camera import OrbitCamera
+from streets_at_night.models.terrain import Terrain
 
 
 @pytest.fixture
@@ -121,6 +122,165 @@ def test_from_camera_reproduces_eye_and_target():
     np.testing.assert_allclose(orbit.pivot, camera.target)
     assert (orbit.near, orbit.far, orbit.fov_deg) == (100.0, 60000.0, 60.0)
     assert (orbit.min_distance, orbit.max_distance) == (200.0, 30000.0)
+
+
+@pytest.fixture
+def build_terrain_orbit(ridge_terrain):
+    """A function that opens an orbit on the ridge terrain from a camera's eye and target."""
+
+    def build(eye: list[float], target: list[float], near: float = 10.0) -> OrbitCamera:
+        """Open the orbit the way Studio does."""
+        camera = Camera(
+            position=np.array(eye), target=np.array(target),
+            fov_deg=60.0, aspect_ratio=1.5, near=near, far=8000.0,
+        )
+        orbit = OrbitCamera.from_camera(camera, 2.0 * near, 4000.0)
+        orbit.set_terrain(ridge_terrain)
+        return orbit
+
+    return build
+
+
+def _get_ground(terrain: Terrain, point: np.ndarray) -> float:
+    """Terrain height under a point.
+
+    Args:
+        terrain: The ground.
+        point: (3,) world point in meters.
+
+    Returns:
+        The height in meters.
+    """
+    return float(terrain.get_heights(point[None, :2])[0])
+
+
+def test_set_terrain_keeps_view_and_puts_pivot_on_ground_in_view(
+    build_terrain_orbit, ridge_terrain
+):
+    """The target is buried under the ridge; the pivot moves up the line of sight to its slope."""
+    # Arrange
+    eye, target = np.array([0.0, -3000.0, 900.0]), np.array([0.0, 0.0, 200.0])
+
+    # Act
+    orbit = build_terrain_orbit(list(eye), list(target))
+
+    # Assert
+    forward = (target - eye) / np.linalg.norm(target - eye)
+    np.testing.assert_allclose(orbit.eye_position(), eye, atol=1e-6)
+    np.testing.assert_allclose(orbit.to_camera(1.5).get_forward(), forward, atol=1e-9)
+    assert orbit.pivot[1] < 0.0
+    assert orbit.pivot[2] == pytest.approx(_get_ground(ridge_terrain, orbit.pivot), abs=0.5)
+
+
+def test_set_terrain_eye_inside_hill_is_lifted_above_it(build_terrain_orbit):
+    """A buried camera opens one near-plane distance above the ground over it (300 m)."""
+    # Act
+    orbit = build_terrain_orbit([0.0, -500.0, 296.0], [0.0, -2500.0, 100.0])
+
+    # Assert
+    np.testing.assert_allclose(orbit.eye_position(), [0.0, -500.0, 310.0], atol=1e-6)
+
+
+def test_set_terrain_eye_close_above_ground_is_not_lifted(build_terrain_orbit):
+    """Only an underground camera may open off its config position, however low it is."""
+    # Act
+    orbit = build_terrain_orbit([0.0, -500.0, 301.0], [0.0, -2500.0, 100.0])
+
+    # Assert
+    np.testing.assert_allclose(orbit.eye_position(), [0.0, -500.0, 301.0], atol=1e-6)
+
+
+def test_low_opening_clearance_grows_to_near_plane_and_stays(build_terrain_orbit, ridge_terrain):
+    """An eye that opens 1 m up is held to 10 m once it has climbed past that."""
+    # Arrange
+    orbit = build_terrain_orbit([0.0, -500.0, 301.0], [0.0, -2500.0, 100.0])
+
+    # Act — swing high up, then back down to the lowest angle
+    orbit.rotate(0.0, 200.0)
+    orbit.rotate(0.0, -10000.0)
+
+    # Assert
+    eye = orbit.eye_position()
+    assert eye[2] == pytest.approx(_get_ground(ridge_terrain, eye) + 10.0)
+
+
+def test_low_opening_first_small_drag_does_not_jump(build_terrain_orbit):
+    """The clearance follows the eye up; it must not pull it up to the near distance."""
+    # Arrange
+    orbit = build_terrain_orbit([0.0, -500.0, 301.0], [0.0, -2500.0, 100.0])
+    before = orbit.eye_position()
+
+    # Act — a tenth of a pixel swings the eye about 1 m
+    orbit.rotate(0.0, 0.1)
+
+    # Assert
+    assert np.linalg.norm(orbit.eye_position() - before) < 2.0
+
+
+def test_set_terrain_back_to_flat_keeps_lifted_view(build_terrain_orbit):
+    """Turning terrain off while a hill holds the eye up must not drop it."""
+    # Arrange — at the lowest angle the ridge lifts the eye far above the orbit
+    orbit = build_terrain_orbit([0.0, 0.0, 1200.0], [0.0, 1100.0, 100.0])
+    orbit.rotate(0.0, -10000.0)
+    eye, pivot = orbit.eye_position(), orbit.pivot.copy()
+
+    # Act
+    orbit.set_terrain(Terrain.flat((-8000.0, -8000.0), 16000.0))
+
+    # Assert
+    np.testing.assert_allclose(orbit.eye_position(), eye, atol=1e-6)
+    np.testing.assert_allclose(orbit.pivot, pivot)
+
+
+def test_set_terrain_view_center_in_sky_keeps_pivot(build_terrain_orbit):
+    # Act — looking over the crest at a point 900 m up
+    orbit = build_terrain_orbit([0.0, -3000.0, 1000.0], [0.0, 0.0, 900.0])
+
+    # Assert
+    np.testing.assert_allclose(orbit.pivot, [0.0, 0.0, 900.0])
+
+
+def test_set_terrain_flat_keeps_target_height_as_pivot():
+    """With terrain off the pivot stays at the config target's height, on and after a pan."""
+    # Arrange
+    camera = Camera(
+        position=np.array([0.0, -3000.0, 900.0]), target=np.array([0.0, 0.0, 305.0]),
+        fov_deg=60.0, aspect_ratio=1.5, near=10.0, far=8000.0,
+    )
+    orbit = OrbitCamera.from_camera(camera, 20.0, 4000.0)
+
+    # Act
+    orbit.set_terrain(Terrain.flat((-8000.0, -8000.0), 16000.0))
+    orbit.pan(40.0, 90.0, 1000)
+
+    # Assert
+    assert orbit.pivot[2] == 305.0
+
+
+def test_pan_over_terrain_pivot_climbs_ridge(build_terrain_orbit, ridge_terrain):
+    # Arrange — pivot on the plain, 2.5 km south of the crest
+    orbit = build_terrain_orbit([0.0, -4000.0, 900.0], [0.0, -2500.0, 100.0])
+
+    # Act — drag down until the pivot is most of the way up the south slope
+    while orbit.pivot[1] < -200.0:
+        orbit.pan(0.0, 20.0, 1000)
+
+    # Assert
+    assert orbit.pivot[2] > 400.0
+    assert orbit.pivot[2] == pytest.approx(_get_ground(ridge_terrain, orbit.pivot), abs=0.5)
+
+
+def test_rotate_eye_swung_into_ridge_rides_over_it(build_terrain_orbit, ridge_terrain):
+    """Dropping to a low angle with the ridge at the eye's back must not enter it."""
+    # Arrange — pivot on the plain 1.1 km north of the crest, eye high over the ridge
+    orbit = build_terrain_orbit([0.0, 0.0, 1200.0], [0.0, 1100.0, 100.0])
+
+    # Act
+    orbit.rotate(0.0, -10000.0)
+
+    # Assert
+    eye = orbit.eye_position()
+    assert eye[2] == pytest.approx(_get_ground(ridge_terrain, eye) + 10.0)
 
 
 def test_reset_restores_defaults(orbit):

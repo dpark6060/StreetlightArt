@@ -232,6 +232,12 @@ def main() -> None:
         default=0.5,
         help="Crossfade duration in seconds when --seamless is set (default: 0.5).",
     )
+    animate_parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("cache"),
+        help="Directory for cached elevation data (used when [terrain] is on)",
+    )
 
     ui_parser = subparsers.add_parser("ui", help="Launch the tabbed UI")
     ui_parser.add_argument(
@@ -529,7 +535,10 @@ def cmd_animate(args: argparse.Namespace, config: SceneConfig) -> None:
     display_height = args.height if args.height is not None else 720
 
     base_frame = load_animate_base_frame(image_path, display_width, display_height)
-    haze = build_animate_haze(config, heat_haze_cfg, base_frame, display_width, display_height)
+    haze = build_animate_haze(
+        config, heat_haze_cfg, base_frame, display_width, display_height,
+        resolve_cache_dir(args.cache_dir, config),
+    )
 
     pygame.init()
     screen = pygame.display.set_mode((display_width, display_height))
@@ -581,7 +590,9 @@ def cmd_animate_record(
     fps = max(1, int(args.fps))
 
     base_frame = load_animate_base_frame(args.image, out_w, out_h)
-    haze = build_animate_haze(config, heat_haze_cfg, base_frame, out_w, out_h)
+    haze = build_animate_haze(
+        config, heat_haze_cfg, base_frame, out_w, out_h, resolve_cache_dir(args.cache_dir, config)
+    )
 
     # Duration is derived from the *built* haze so its loop period reflects the
     # effective (resolution-scaled) screens; computing it from raw config would

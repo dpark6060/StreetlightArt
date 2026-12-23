@@ -9,7 +9,8 @@ struct SpriteOut {
     @location(2) params: vec4<f32>,      // x = core brightness, y = glow radius (px), z = glow peak
 };
 
-// Scene depth from the opaque pass. Only the light's center is depth-tested:
+// Scene depth from the opaque pass (is_behind knows which way it runs: each
+// renderer's common file defines it). Only the light's center is depth-tested:
 // a hidden source draws nothing, a visible one draws its whole glow over
 // everything, like real veiling glare. The CPU pass never occludes lights.
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
@@ -60,7 +61,7 @@ fn vs_sprite(
             min(i32((ndc.x + 1.0) * 0.5 * frame.viewport.x), i32(frame.viewport.x) - 1),
             min(i32((1.0 - ndc.y) * 0.5 * frame.viewport.y), i32(frame.viewport.y) - 1),
         );
-        if (ndc.z > textureLoad(scene_depth, center_px, 0)) {
+        if (is_behind(ndc.z, textureLoad(scene_depth, center_px, 0))) {
             out.clip = hidden();
             return out;
         }

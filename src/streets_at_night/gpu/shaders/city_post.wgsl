@@ -121,11 +121,11 @@ fn airlight(pixel_center: vec2<f32>, depth: f32) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     var strength = 0.0;
-    if (depth < 1.0) {
+    if (depth > SKY_DEPTH) {
         let distance = length(world_from_depth(pixel_center, depth) - frame.camera.xyz);
         strength = 1.0 - exp(-distance / frame.atmos.x);
     } else {
-        let dir = normalize(world_from_depth(pixel_center, 1.0) - frame.camera.xyz);
+        let dir = normalize(world_from_depth(pixel_center, SKY_DEPTH) - frame.camera.xyz);
         let elevation = clamp(dir.z, 0.0, 1.0);
         strength = (1.0 - elevation) * (1.0 - elevation);
     }

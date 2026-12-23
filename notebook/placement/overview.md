@@ -26,6 +26,11 @@ config always places the same city. The built scene is disk-cached
 `road_key` is the first route in OSM `ref` (split on `;`), else `name`, else
 None (`scene_builder._road_keys`).
 
+Streetlights and cars record the index of the road they were placed on
+(`LightTag.road`, `CarLightPair.road`; -1 for anything else), so the
+[GPU renderer](../gpu-renderer/overview.md) can stand them on a bridge deck.
+Placed heights stay above the road's surface, whatever that is.
+
 ## Related
 
 - [Decisions](decisions.md), [future work](future-work.md), [log](log.md)

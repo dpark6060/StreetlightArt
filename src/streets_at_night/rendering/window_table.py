@@ -39,6 +39,7 @@ _SALT_SIDE_MARGIN = 14
 _SALT_SILL_MARGIN = 15
 _SALT_ROOF_MARGIN = 16
 _SALT_COLOR_CENTER = 17
+_SALT_PITCH_FILL = 18
 
 # Per-run salts.
 _SALT_RUN_LENGTH = 30
@@ -85,7 +86,10 @@ class WindowTable:
         seed: (B,) uint32 window seeds (first part of every draw key).
         style_index: (B,) int32 index into ``style_names``.
         floor_height: (B,) float32 row pitch in meters.
-        width: (B,) float32 window width in meters (<= pitch).
+        width: (B,) float32 window width in meters, with pitch fill applied
+            (<= pitch).
+        is_widened: (B,) bool, True where pitch fill made the windows wider
+            than the building's ``width_m`` pick.
         height: (B,) float32 window height in meters (<= floor height).
         pitch: (B,) float32 distance between window centers along a wall.
         side_margin: (B,) float32 blank wall at each wall end.
@@ -107,6 +111,7 @@ class WindowTable:
     style_index: np.ndarray
     floor_height: np.ndarray
     width: np.ndarray
+    is_widened: np.ndarray
     height: np.ndarray
     pitch: np.ndarray
     side_margin: np.ndarray
@@ -164,7 +169,9 @@ def build_window_table(keys: BuildingKeys, windows: WindowConfig) -> WindowTable
 
     floor_height = pick(lambda s: s.floor_height_m, _SALT_FLOOR_HEIGHT)
     pitch = pick(lambda s: s.pitch_m, _SALT_PITCH)
-    width = np.minimum(pick(lambda s: s.width_m, _SALT_WIDTH), pitch)
+    picked_width = pick(lambda s: s.width_m, _SALT_WIDTH)
+    least_width = pick(lambda s: s.pitch_fill, _SALT_PITCH_FILL) * pitch
+    width = np.minimum(np.maximum(picked_width, least_width), pitch)
     height = np.minimum(pick(lambda s: s.height_m, _SALT_HEIGHT), floor_height)
     side_margin = pick(lambda s: s.side_margin_m, _SALT_SIDE_MARGIN)
     sill_margin = pick(lambda s: s.sill_margin_m, _SALT_SILL_MARGIN)
@@ -191,6 +198,7 @@ def build_window_table(keys: BuildingKeys, windows: WindowConfig) -> WindowTable
         style_index=style_index.astype(np.int32),
         floor_height=floor_height.astype(f32),
         width=width.astype(f32),
+        is_widened=least_width > picked_width,
         height=height.astype(f32),
         pitch=pitch.astype(f32),
         side_margin=side_margin.astype(f32),

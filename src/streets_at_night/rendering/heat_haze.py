@@ -2,10 +2,10 @@
 
 Produces physically-motivated heat shimmer by combining:
 
-  1. **Per-pixel depth map** — a raycast against the z=0 ground plane gives
-     the atmospheric path length each pixel sees. Sky pixels are clamped to
-     a fraction of the max-haze distance so they shimmer (less than the
-     furthest ground pixels) rather than being masked out.
+  1. **Per-pixel depth map** — a raycast against the ground (the terrain, or
+     the z=0 plane) gives the atmospheric path length each pixel sees. Sky
+     pixels are clamped to a fraction of the max-haze distance so they shimmer
+     (less than the furthest ground pixels) rather than being masked out.
   2. **Multi-layer Kolmogorov phase screens** — wide phase screens are
      generated once at startup via FFT-filtered Von Karman noise (same
      k^(-11/3) power law as real atmospheric turbulence). Each layer has its
@@ -36,7 +36,9 @@ import torch.nn.functional as F
 
 from ..camera.camera import Camera
 from ..config.schema import HeatHazeConfig, HeatHazeLayerConfig
+from ..models.terrain import Terrain
 from .raycast import GroundHit, build_ground_gbuffer
+from .terrain_raycast import get_terrain_distances
 
 
 # ---------------------------------------------------------------------------
@@ -99,11 +101,12 @@ def compute_depth_map(
     max_distance_m: float,
     sky_distance_factor: float,
     gbuffer: t.Optional[GroundHit] = None,
+    terrain: t.Optional[Terrain] = None,
 ) -> np.ndarray:
     """Compute per-pixel atmospheric path length in meters.
 
     For every screen pixel, casts a ray through the camera and intersects with
-    the z=0 ground plane. The ray parameter distance to that intersection is
+    the terrain, or the z=0 ground plane without one. The distance to there is
     the atmospheric path length to the ground. Ground-hit pixels are capped
     at ``max_distance_m``; sky pixels (no ground intersection) are set to
     ``sky_distance_factor * max_distance_m`` so they shimmer less than the
@@ -123,6 +126,9 @@ def compute_depth_map(
             camera and size. When omitted, built internally. Callers that
             also render a frame for the same camera position (e.g. the
             preview loop) should build it once and pass it to both.
+        terrain (Terrain | None): Ground the image was rendered on. None is
+            flat ground at 0 m. Past the terrain's edge or the far plane a
+            pixel is sky, as the GPU renderer draws it.
 
     Returns:
         np.ndarray: (H, W) float32 depth array in meters, already clamped.
@@ -130,9 +136,16 @@ def compute_depth_map(
     if gbuffer is None:
         gbuffer = build_ground_gbuffer(camera, width, height)
 
+    distance, ground_mask = gbuffer.hit_t, gbuffer.ground_mask
+    if terrain is not None:
+        distance = get_terrain_distances(
+            terrain, camera, gbuffer.ray_dirs.reshape(-1, 3), np.radians(camera.fov_deg) / width
+        ).reshape(height, width)
+        ground_mask = np.isfinite(distance)
+
     sky_distance = float(sky_distance_factor) * float(max_distance_m)
-    ground_clamped = np.minimum(gbuffer.hit_t, max_distance_m)
-    depth = np.where(gbuffer.ground_mask, ground_clamped, sky_distance).astype(np.float32)
+    ground_clamped = np.minimum(distance, max_distance_m)
+    depth = np.where(ground_mask, ground_clamped, sky_distance).astype(np.float32)
     return depth
 
 

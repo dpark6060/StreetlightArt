@@ -23,8 +23,9 @@ from .camera.coordinates import (
 )
 from .config.paths import compute_origin
 from .config.schema import BoundsConfig, SceneConfig
+from .data.bridge_spans import add_bridge_spans
 from .data.elevation_loader import load_elevation_grid
-from .data.osm_loader import load_buildings, load_land_use, load_roads
+from .data.osm_loader import load_bridges, load_buildings, load_land_use, load_roads
 from .data.road_classifier import classify_roads
 from .models.terrain import Terrain
 from .placement.scene_builder import build_scene
@@ -108,6 +109,11 @@ def load_scene(
     roads_raw = load_roads(bbox, cache_dir)
     roads = classify_roads(roads_raw)
     _report(progress, f"  {len(roads)} road segments loaded.")
+    bridges = load_bridges(bbox, cache_dir)
+    if bridges is None:
+        _report(progress, "  Bridge data unavailable (download failed): bridges stay on the ground.")
+    else:
+        roads = add_bridge_spans(roads, bridges)
 
     _report(
         progress,
@@ -127,7 +133,8 @@ def load_scene(
     scene = build_scene(roads, transformer, camera, config, land_use, buildings)
     _report(progress, f"  {len(scene.road_segments)} segments indexed.")
 
-    if use_scene_cache:
+    # Not cached without bridge data, so the next load looks for it again.
+    if use_scene_cache and bridges is not None:
         save_scene_content(cache_dir, key, _content_from_scene(scene))
     return scene
 

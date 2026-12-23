@@ -1,5 +1,6 @@
 """Place streetlights along road segments using their fixture profiles."""
 
+import dataclasses
 import random
 import typing as t
 
@@ -59,7 +60,7 @@ def place_streetlights(
     placed: t.List[t.Tuple[LightSource, RoadSegment]] = []
     road_profiles: t.Dict[t.Tuple[RoadType, str], t.Optional[FixtureProfile]] = {}
 
-    for segment in road_segments:
+    for road_index, segment in enumerate(road_segments):
         if segment.road_key is None:
             profile = pools[segment.road_type].pick()
         else:
@@ -73,6 +74,7 @@ def place_streetlights(
             continue
 
         for light in place_lights_on_segment(segment, rng):
+            light.tag = dataclasses.replace(light.tag, road=road_index)
             placed.append((light, segment))
 
     return _dedupe_streetlights(placed)

@@ -73,7 +73,8 @@ def get_export_passes(
         3. Buildings — extruded wall and roof polygons (opaque, no lights).
            (omitted when config.buildings is missing or disabled)
         4. Illumination — world-space Gaussian map, raycast-sampled, additive.
-           (omitted when no_lights=True)
+           With buildings.reflectance above 0, also the light walls and roofs
+           catch. (omitted when no_lights=True)
         5. Lights — bright cores and gaussian glow halos, additive.
            (omitted when no_lights=True)
         6. Atmosphere — horizon glow gradient and optional distance haze.
@@ -118,12 +119,22 @@ def get_export_passes(
 
     passes: t.List[RenderPass] = [_ground_export_pass, render_roads_export]
 
+    from .building_light import BuildingSurfaces, lights_buildings, render_building_light
     from .building_pass import render_buildings
+
+    # The faces the building pass drew this frame, for the illumination pass;
+    # None when buildings catch no light.
+    drawn: t.Dict[str, t.Optional[BuildingSurfaces]] = {"surfaces": None}
 
     def _buildings_pass(
         scene: "Scene", camera: Camera, backend: RenderBackend
     ) -> t.Dict[str, t.Any]:
-        return render_buildings(scene, camera, backend, gbuffer=_shared_gbuffer(camera, backend))
+        lit = not no_lights and lights_buildings(scene.config)
+        drawn["surfaces"] = BuildingSurfaces(*backend.get_surface_size()) if lit else None
+        return render_buildings(
+            scene, camera, backend, gbuffer=_shared_gbuffer(camera, backend),
+            surfaces=drawn["surfaces"],
+        )
 
     passes.append(_buildings_pass)
 
@@ -140,9 +151,14 @@ def get_export_passes(
         def _illumination_pass(
             scene: "Scene", camera: Camera, backend: RenderBackend
         ) -> t.Dict[str, t.Any]:
-            return render_illumination(
-                scene, camera, backend, multiplier, gbuffer=_shared_gbuffer(camera, backend)
+            gbuffer, surfaces = _shared_gbuffer(camera, backend), drawn["surfaces"]
+            covered = None if surfaces is None else surfaces.get_mask()
+            stats = render_illumination(
+                scene, camera, backend, multiplier, gbuffer=gbuffer, covered=covered
             )
+            if surfaces is not None:
+                render_building_light(scene, camera, backend, gbuffer, surfaces)
+            return stats
 
         passes.extend([_illumination_pass, render_lights_export])
 

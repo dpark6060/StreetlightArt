@@ -40,6 +40,22 @@ it a reflector band fades with `reflector_falloff`. Peak is scaled by
 Target radius is about 1.2-1.9x pole height (IES type II/III half-max throw);
 see `docs/streetlight_tuning.md`.
 
+## Light on buildings
+
+`[buildings] reflectance` (0 to 1, default 0.4) scales the light walls and roofs
+catch from pools. Only beam and headlight pools count.
+
+- **Wall:** the pool's value at the wall's foot, times how directly the wall faces
+  the light, faded out over 6 m above the light's ground (`WALL_RISE_M`, plus
+  0.15 m per meter of distance). For pole lights also times
+  `POLE_WALL_GAIN * max(1, distance / pole height)`.
+- **Roof:** only under a light. Each point gets what the ground gets where the
+  ray from the lamp through that point lands.
+
+The CPU does this in `rendering/building_light.py`, the GPU in `building_match`
+(`city_decals.wgsl`); `tests/test_city_gpu.py` checks that they agree. The knee
+applies to the result, as on the ground.
+
 ## Windows
 
 Lit windows are emissive rectangles on walls, not `LightSource`s. Each
@@ -48,7 +64,8 @@ height (four shipped: residential, residential_highrise, commercial,
 commercial_highrise). The style is ranges; `rendering/window_table.py` turns
 the config into a `WindowTable`: per building its picked floor height, window
 size, pitch, margins and a slice of the style's Kelvin range; per floor a Kelvin
-and a lit probability. Commercial styles group floors into runs of irregular
+and a lit probability. A style's `pitch_fill` makes windows at least that share
+of the picked pitch wide (0 = off, 1 = a continuous band). Commercial styles group floors into runs of irregular
 length that share a color and can go dark or lit as a block
 (`floor_lit_correlation`); residential windows each pick their own color and
 light one at a time. Per window: lit if a hash draw is under the floor's

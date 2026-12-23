@@ -4,9 +4,13 @@
 import random
 from unittest import mock
 
+import geopandas as gpd
 import numpy as np
 import pytest
+from shapely.geometry import LineString
 
+from streets_at_night.camera.camera import Camera
+from streets_at_night.camera.coordinates import create_transformer
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.serde import dataclass_from_dict
 from streets_at_night.config.schema import (
@@ -26,9 +30,9 @@ from streets_at_night.config.schema import (
 )
 from streets_at_night.models.illumination import ConeIllumination
 from streets_at_night.models.light_source import LightSource
-from streets_at_night.models.road_segment import RoadSegment
+from streets_at_night.models.road_segment import BridgeSpan, RoadSegment
 from streets_at_night.models.road_types import RoadType
-from streets_at_night.placement.scene_builder import _road_keys, populate_lights
+from streets_at_night.placement.scene_builder import _road_keys, build_scene, populate_lights
 
 
 def test_road_keys_prefers_ref_then_name_then_none():
@@ -71,6 +75,31 @@ def test_road_keys_missing_columns_returns_none():
 
     # Assert
     assert keys == [None, None]
+
+
+@pytest.mark.parametrize("column, expected", [
+    ({"bridge_spans": [(BridgeSpan(0, 1, 2),)]}, (BridgeSpan(0, 1, 2),)),
+    ({}, ()),
+])
+@mock.patch("streets_at_night.placement.scene_builder.populate_lights", autospec=True,
+            return_value=([], [], []))
+def test_build_scene_carries_bridge_spans_to_segments(
+    mock_populate, default_scene_config, column, expected
+):
+    """Roads without the column (data from before bridges existed) have no bridges."""
+    # Arrange
+    roads = gpd.GeoDataFrame(
+        {"road_type": [RoadType.HIGHWAY], **column,
+         "geometry": [LineString([(-117.30, 34.10), (-117.29, 34.10)])]},
+        crs="EPSG:4326",
+    )
+    camera = mock.MagicMock(spec=Camera)
+
+    # Act
+    scene = build_scene(roads, create_transformer(34.10, -117.30), camera, default_scene_config)
+
+    # Assert
+    assert scene.road_segments[0].bridge_spans == expected
 
 
 # ---------------------------------------------------------------------------

@@ -10,10 +10,10 @@ import numpy as np
 
 from ..camera.camera import Camera
 from ..config.schema import SceneConfig
+from ..rendering.building_light import lights_buildings
 from ..rendering.building_pass import get_window_glow_px
 from ..rendering.color_space import hex_to_linear, srgb255_to_linear
 from ..rendering.render_utils import compute_focal_length, compute_horizon_y
-from .gpu_scene import webgpu_view_projection
 
 CITY_FRAME_FLOATS: int = 76
 CITY_FRAME_BYTES: int = CITY_FRAME_FLOATS * 4
@@ -37,6 +37,7 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
     encode_srgb: bool,
     high_quality: bool,
     nearest_building_m: float,
+    reference_width: t.Optional[int] = None,
 ) -> bytes:
     """Pack the city renderer's per-frame uniform block.
 
@@ -51,11 +52,14 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
             the CPU does) instead of point-sampling them.
         nearest_building_m (float): Distance from the camera to the closest
             building centroid at its base (bounds the window glow blur).
+        reference_width (int, optional): Width of the frame this one matches:
+            the horizon glow band, set in pixels, keeps the share of the
+            frame it has at that width. None uses its pixel width as is.
 
     Returns:
         bytes: CITY_FRAME_BYTES of little-endian float32.
     """
-    view_proj = webgpu_view_projection(camera).astype(np.float64)
+    view_proj = get_reversed_view_projection(camera)
     inv_view_proj = np.linalg.inv(view_proj)
     atmos = config.atmosphere
     knee = config.lights.illumination
@@ -64,6 +68,9 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
         camera, camera.get_view_matrix(), camera.get_projection_matrix(), width, height
     )
     focal_length = compute_focal_length(camera, width)
+    horizon_half_width = float(atmos.horizon_glow_width_px // 2)
+    if reference_width is not None:
+        horizon_half_width *= width / reference_width
     values = [
         *view_proj.T.reshape(-1),        # WGSL matrices are column-major
         *inv_view_proj.T.reshape(-1),
@@ -74,15 +81,39 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
         atmos.glow_tail_strength, atmos.glow_cutoff_mult,
         2.0 ** grade.exposure, atmos.vignette_strength, atmos.vignette_radius,
         1.0 if encode_srgb else 0.0,
-        1.0 if grade.tonemap == "aces" else 0.0, 0.0, 0.0, 0.0,
+        1.0 if grade.tonemap == "aces" else 0.0,
+        config.buildings.reflectance if lights_buildings(config) else 0.0, 0.0, 0.0,
         *srgb255_to_linear(atmos.haze_color), atmos.haze_alpha / 255.0,
         atmos.falloff_distance, 1.0 if atmos.haze_enabled else 0.0,
-        float(atmos.horizon_glow_width_px // 2), atmos.horizon_glow_peak_alpha / 255.0,
+        horizon_half_width, atmos.horizon_glow_peak_alpha / 255.0,
         *hex_to_linear(atmos.horizon_glow_color), 0.0,
         *_window_values(config, nearest_building_m, focal_length, high_quality),
     ]
     assert len(values) == CITY_FRAME_FLOATS, len(values)
     return struct.pack(f"<{CITY_FRAME_FLOATS}f", *values)
+
+
+def get_reversed_view_projection(camera: Camera) -> np.ndarray:
+    """Projection @ view with clip depth from 1 at the near plane to 0 at the far one.
+
+    Standard depth packs everything past a few hundred near distances into the
+    last float32 steps below 1. Reversed, distant depths fall near 0, where
+    floats are finest, so a light 1 m above the ground kilometers away stays
+    apart from it.
+
+    Args:
+        camera (Camera): Camera with OpenGL-convention matrices.
+
+    Returns:
+        np.ndarray: (4, 4) float64 view-projection matrix.
+    """
+    depth_remap = np.array([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, -0.5, 0.5],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    return depth_remap @ camera.get_projection_matrix() @ camera.get_view_matrix()
 
 
 def get_nearest_building_m(camera: Camera, building_points: np.ndarray) -> float:

@@ -1,5 +1,12 @@
 # Lighting Model Log
 
+## 2026-12-22
+
+* **Creation** (uncommitted): Streetlight, parking and headlight pools light walls and roofs in both renderers ([decisions](decisions.md)).
+* **Update** (uncommitted): Walls catch pole lights by distance over pole height, times `POLE_WALL_GAIN` = 2. Mean level of lit wall pixels downtown at reflectance 0 / 0.4 / 1.0, GPU: San Bernardino 22 / 60 / 96, Rochester 21 / 52 / 83. The CPU is within 2 levels of that at 0.4 and 1.0. At 0, 24 views are still pixel-identical to before the feature. Tests: `test_building_light.py`, `test_city_gpu.py`.
+* **Creation** (uncommitted): `pitch_fill` on window styles: windows at least that share of the picked pitch wide, up to a continuous band ([decisions](decisions.md), example settings included). Off by default. With the four configs that ship, every existing `WindowTable` value, the 3840x2160 GPU export and close-up tower views (GPU low and high quality, CPU window light) are identical to before.
+* **Fix** (uncommitted): `WindowTable.pitch_fill` replaced by `is_widened`: the CPU's band fill applies only where `pitch_fill` made the windows wider than `width_m`. A share too small to matter no longer dims a building (it lost 16 to 51% of its window light). Shipped configs still render identically.
+
 ## 2026-11-29
 
 * **Fix** (uncommitted): Window glow fades out by on-screen window height (`[windows] glow_fade_px`, default 4-12 px), in `building_pass` and `city_buildings.wgsl`. Close-up windows were blurred into soft blobs that read as floating; the print view is unchanged.

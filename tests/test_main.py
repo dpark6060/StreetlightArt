@@ -37,6 +37,34 @@ def test_cmd_render_terrain_without_gpu_refuses_before_loading(
     mock_load_scene.assert_not_called()
 
 
+@mock.patch.object(main_module, "record_haze", autospec=True)
+@mock.patch.object(main_module, "build_animate_haze", autospec=True)
+@mock.patch.object(main_module, "load_animate_base_frame", autospec=True)
+@mock.patch.object(main_module, "load_config", autospec=True)
+def test_main_animate_record_builds_haze_with_the_regions_cache_dir(
+    mock_load_config, mock_load_frame, mock_build, mock_record, default_scene_config, tmp_path
+):
+    """--cache-dir reaches the haze, which reads terrain heights from the region's folder."""
+    # Arrange
+    default_scene_config.region_name = "somewhere"
+    default_scene_config.heat_haze.enabled = True
+    mock_load_config.return_value = default_scene_config
+    image = tmp_path / "still.png"
+    image.touch()
+    argv = [
+        "streets-at-night", "animate", "--image", str(image), "--duration", "1",
+        "--record", str(tmp_path / "out.mp4"), "--cache-dir", str(tmp_path / "data"),
+    ]
+
+    # Act
+    with mock.patch("sys.argv", argv):
+        main_module.main()
+
+    # Assert
+    assert mock_build.call_args.args[-1] == tmp_path / "data" / "somewhere"
+    mock_record.assert_called_once()
+
+
 def test_main_ui_default_tab_dispatches_to_run_ui_on_verify(patched_dispatch):
     # Arrange
     argv = ["streets-at-night", "ui"]

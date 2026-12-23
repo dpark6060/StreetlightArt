@@ -14,8 +14,9 @@ Correctness rule (this repo's audit calls under-keyed caches its single biggest
 bug source): the key MUST include everything the content is a function of.
 Missing a field serves a stale scene silently. The key here covers the schema
 version, seed, region name, bounds, the ENU origin, the full lights/zones/
-buildings config subtrees, and the signatures (size + mtime) of the OSM .gpkg
-files the scene was built from — so re-downloaded OSM data invalidates it too.
+buildings config subtrees (except buildings.reflectance), and the signatures
+(size + mtime) of the OSM .gpkg files the scene was built from — so
+re-downloaded OSM data invalidates it too.
 """
 
 import hashlib
@@ -39,7 +40,8 @@ from ..config.serde import dataclass_to_dict
 # v6: lights carry LightTag provenance for the GPU light table.
 # v7: RoadSegment gained road_key; segments of one road share a fixture pick.
 # v8: Building gained zone_class (residential/commercial) for window styles.
-SCENE_CACHE_VERSION = 8
+# v9: RoadSegment gained bridge_spans; streetlights and cars know their road.
+SCENE_CACHE_VERSION = 9
 
 # Keep at most this many scene pickles (each ~a few hundred MB) — newest kept,
 # older evicted — so tuning across many configs can't grow the cache unbounded.
@@ -79,13 +81,20 @@ def compute_scene_cache_key(
         "origin": [round(origin_lat, 9), round(origin_lon, 9)],
         "lights": dataclass_to_dict(config.lights),
         "zones": dataclass_to_dict(config.zones),
-        "buildings": (
-            dataclass_to_dict(config.buildings) if config.buildings is not None else None
-        ),
+        "buildings": _get_scene_buildings(config),
         "osm": _osm_signatures(cache_dir),
     }
     blob = json.dumps(payload, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _get_scene_buildings(config: SceneConfig) -> t.Optional[dict]:
+    """The [buildings] config without reflectance, which only changes how it's lit."""
+    if config.buildings is None:
+        return None
+    values = dataclass_to_dict(config.buildings)
+    del values["reflectance"]
+    return values
 
 
 def load_scene_content(cache_dir: Path, key: str) -> t.Optional[dict]:

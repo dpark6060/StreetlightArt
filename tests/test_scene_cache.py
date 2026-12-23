@@ -79,6 +79,23 @@ def test_compute_scene_cache_key_unchanged_by_render_only_config(default_config,
     assert key1 == key2
 
 
+def test_compute_scene_cache_key_ignores_only_reflectance_in_buildings(default_config, tmp_path):
+    """Reflectance is a light value: changing it must hit the cache, other keys must not."""
+    # Arrange
+    key = compute_scene_cache_key(default_config, _bbox(default_config), tmp_path)
+    brighter, taller = copy.deepcopy(default_config), copy.deepcopy(default_config)
+    brighter.buildings.reflectance = 0.9
+    taller.buildings.floor_height_m += 1.0
+
+    # Act
+    brighter_key = compute_scene_cache_key(brighter, _bbox(brighter), tmp_path)
+    taller_key = compute_scene_cache_key(taller, _bbox(taller), tmp_path)
+
+    # Assert
+    assert brighter_key == key
+    assert taller_key != key
+
+
 def test_save_and_load_scene_content_roundtrip(tmp_path):
     content = {"lights": [1, 2, 3], "index_bounds": (0.0, 0.0, 10.0, 10.0)}
 

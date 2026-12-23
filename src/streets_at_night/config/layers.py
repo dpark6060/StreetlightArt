@@ -124,10 +124,28 @@ def split_for_save(full: dict, place_raw: dict, look_raw: dict) -> t.Tuple[dict,
     for path in _leaf_paths(place_raw):
         if path[0] in PLACE_KEYS or not _has_path(full, path):
             continue
-        _set_path(place, path, copy.deepcopy(_get_path(full, path)))
         if _has_path(look_resolved, path):
+            _set_path(place, path, copy.deepcopy(_get_path(full, path)))
             _set_path(look, path, copy.deepcopy(_get_path(look_resolved, path)))
+            continue
+        # The look has no such value. A whole table it lacks (a style only this
+        # city has) moves as one: half a style left in the look can't load.
+        missing = _get_first_missing(look_resolved, path)
+        _set_path(place, missing, copy.deepcopy(_get_path(full, missing)))
+        _delete_path(look, missing)
     return place, look
+
+
+def _get_first_missing(data: dict, path: _KeyPath) -> _KeyPath:
+    """Return the shortest prefix of path that data lacks (path must be missing)."""
+    prefixes = (path[:end] for end in range(1, len(path) + 1))
+    return next(prefix for prefix in prefixes if not _has_path(data, prefix))
+
+
+def _delete_path(data: dict, path: _KeyPath) -> None:
+    """Remove the value at path, if it is still there."""
+    if _has_path(data, path):
+        del _get_path(data, path[:-1])[path[-1]]
 
 
 def _leaf_paths(data: dict, prefix: _KeyPath = ()) -> t.Iterator[_KeyPath]:

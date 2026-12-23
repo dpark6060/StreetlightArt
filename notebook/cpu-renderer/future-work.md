@@ -13,6 +13,10 @@ timestamp: 2026-10-21T00:00:00Z
   road occlusion. Left flat by choice; `render` refuses terrain without `--gpu`.
 - **Lights behind buildings still draw** (by choice, see
   [decisions](decisions.md)).
+- **At reflectance 0, ground pools still show through buildings**, kept so that 0
+  gives the old image ([why](decisions.md)).
+- **Devmode doesn't light buildings.** Its pass list
+  (`devmode/render_helpers.build_render_passes`) is separate from the export's.
 - **Three copies of the ray-ground intersection**: `heat_haze.compute_depth_map`,
   `warp_preview`, `illumination_pass` (code-health review #8).
 - **Illumination map resolution** is capped by the 256 Mpx budget and coarsens

@@ -144,6 +144,72 @@ def test_build_window_table_window_fits_its_cell(windows):
     assert (table.height <= table.floor_height).all()
 
 
+def test_build_window_table_pitch_fill_sets_width_as_share_of_picked_pitch(windows):
+    """Buildings with different pitches all get the same share of glass."""
+    # Arrange — width_m too narrow to matter
+    style = windows.styles["commercial"]
+    style.width_m = FloatRange(0.2, 0.2)
+    style.pitch_fill = FloatRange(0.8, 0.9)
+
+    # Act
+    table = build_window_table(_get_keys(np.full(500, 20.0), "commercial"), windows)
+
+    # Assert
+    share = table.width / table.pitch
+    assert share.min() >= 0.8 - 1e-6 and share.max() <= 0.9 + 1e-6
+    assert np.ptp(share) > 0.08 and np.ptp(table.pitch) > 3.0
+
+
+def test_build_window_table_full_pitch_fill_makes_windows_touch(windows):
+    """Exactly equal, so a continuous band has no hairline gaps."""
+    # Arrange
+    windows.styles["commercial"].pitch_fill = FloatRange(1.0, 1.0)
+
+    # Act
+    table = build_window_table(_get_keys(np.full(500, 20.0), "commercial"), windows)
+
+    # Assert
+    np.testing.assert_array_equal(table.width, table.pitch)
+
+
+@pytest.mark.parametrize(
+    "width_m,width,is_widened", [(1.0, 2.0, True), (3.0, 3.0, False), (5.0, 4.0, False)]
+)
+def test_build_window_table_wider_of_width_and_pitch_fill_wins(
+    windows, width_m, width, is_widened
+):
+    """Pitch fill is a floor under the width, and counts only where it raised it."""
+    # Arrange — pitch 4 m, half filled: 2 m
+    style = windows.styles["commercial"]
+    style.pitch_m = FloatRange(4.0, 4.0)
+    style.pitch_fill = FloatRange(0.5, 0.5)
+    style.width_m = FloatRange(width_m, width_m)
+
+    # Act
+    table = build_window_table(_get_keys([20.0], "commercial"), windows)
+
+    # Assert
+    assert table.width[0] == width
+    assert table.is_widened[0] == is_widened
+
+
+def test_build_window_table_pitch_fill_changes_only_the_width(windows):
+    """Turning it on must not reshuffle a building's other picks."""
+    # Arrange
+    keys = _get_keys(np.full(100, 60.0), "commercial")
+    before = build_window_table(keys, windows)
+    windows.styles["commercial_highrise"].pitch_fill = FloatRange(0.9, 1.0)
+
+    # Act
+    after = build_window_table(keys, windows)
+
+    # Assert
+    assert (after.width != before.width).any()
+    for field in dataclasses.fields(before):
+        if field.name not in ("style_names", "width", "is_widened"):
+            np.testing.assert_array_equal(getattr(after, field.name), getattr(before, field.name))
+
+
 def test_build_window_table_neighbors_get_different_window_shapes(windows):
     """The point of per-building ranges: no two buildings look stamped."""
     # Act

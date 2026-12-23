@@ -20,27 +20,52 @@ as the reference and fallback ([CPU renderer](../cpu-renderer/overview.md)).
 | Piece | File | Role |
 | --- | --- | --- |
 | Static geometry | `gpu/city_buffers.py` | Scene + `Terrain` to GPU arrays once: zone triangles for the zone color map, road segments and their cell grid, walls with per-wall records and roofs standing on the ground |
+| Bridge heights | `scene/bridge_decks.py` | `build_bridge_decks`: a height profile for every road that leaves the ground (0.3 to 0.4 s per city) |
+| Deck geometry | `gpu/deck_buffers.py` | Those profiles to deck triangles, plus the parts of the roads still painted on the ground |
 | Light table | `gpu/light_table.py` | Every placed light as arrays plus its stored random draws; `evaluate()` turns the current config into pool decals and sprites in numpy (about 40 ms for 260k lights) |
 | Window table | `gpu/window_buffers.py` | Packs the `WindowTable` (`rendering/window_table.py`) into per-building and per-floor storage buffers |
 | Frame uniforms | `gpu/city_frame.py` | Camera, atmosphere, knee, glow, grade, window globals (extinction, max distance, glow); star positions identical to the CPU |
 | Renderer | `gpu/city_renderer.py` | Surfaces (with procedural windows), deferred pool decals, sprites, window blur, composite |
 | Glue | `gpu/city_view.py` | Scene + LightTable + WindowTable + renderer; window draw and offscreen `render_image`; `refresh_windows()` re-evaluates the window table (about 50 ms for 142k buildings) |
-| Shaders | `gpu/shaders/city_*.wgsl`, `pool_falloff.wgsl` | Ground, buildings, decals, post; pool falloff shared with `tune` |
+| Shaders | `gpu/shaders/city_*.wgsl`, `pool_falloff.wgsl` | Ground, decks, buildings, decals, post; pool falloff shared with `tune` |
 
 Frame order: opaque surfaces into an HDR target with depth (the terrain first,
-then roofs and walls), pools as deferred ground decals, light sprites (center
-depth-tested, glow drawn over everything), window glow blur, then the composite
+then decks, roofs and walls), pools as deferred decals on ground, decks and
+buildings, light sprites (center depth-tested, glow drawn over everything), window glow blur, then the composite
 pass: soft knee on pools, airlight, horizon glow, vignette, exposure, ACES or
 clip, sRGB encode.
+
+Depth is reversed: 1 at the near plane, 0 at the far plane, cleared to 0,
+nearer wins with `greater` (`city_frame.get_reversed_view_projection`). `tune`
+keeps standard depth; the shared `sprites.wgsl` compares through `is_behind`,
+defined in each renderer's common WGSL file. See [decisions](decisions.md).
 
 The ground is one terrain surface (`city_terrain.wgsl`): a height grid
 (`models/terrain.Terrain`, flat 2x2 when `[terrain]` is off) drawn as triangle
 strips and painted per pixel from a top-down zone color map plus the road
-segments listed in the pixel's cell, so roads are never separate geometry.
+segments listed in the pixel's cell, so roads on it are never separate geometry.
 Albedo alpha 1 marks ground; pool decals are boxes around each pool that light
 only ground pixels. Buildings stand on the lowest ground under their footprint,
 and the light table adds the ground height under each light. Terrain heights
 come from `scene_loader.load_terrain` ([data](../data/overview.md)).
+
+With `[terrain]` on, bridges and the roads climbing to them are decks
+(`city_decks.wgsl`): a strip at the profile's height, sides 1 m deep on a bridge
+and down into the ground on an approach. A road stops being painted once it is
+0.3 m up. Lights and cars on a raised road stand on it (`LightTable.ground_z`,
+`lift`). A deck's top writes albedo alpha 1 plus its raised share, 0 at 1.5 m up
+to 1 at 3.5 m, and each pool carries its light's own share. A raised light
+doesn't reach the ground, and a raised surface takes only light from its own
+height. Sides write alpha -1 minus the distance below the top, and catch a small
+share of the pools in front of them and on the road above. See
+[decisions](decisions.md).
+
+With `[buildings] reflectance` above 0, buildings catch pools too
+([model](../lighting-model/overview.md#light-on-buildings)). Roofs write albedo
+alpha 3 and walls 8 plus the angle they face, and the decals run through their
+own pipeline (`vs_decal_buildings`, `fs_decal_buildings`), with boxes tall enough
+for the walls and roofs around a light. At 0 buildings write alpha 0 and the
+pipelines without them run.
 
 Windows are generated in the wall fragment shader. Everything shared by a
 building or a floor (style, picked window size and pitch, color slice, each
@@ -51,6 +76,14 @@ Python took about 200 s, which is why the per-window part stays on the GPU. The
 CPU pass uses the same table and a numpy port of the same hash, so both
 renderers light the same windows with the same colors
 (`tests/test_window_buffers.py`).
+
+Sprite sizes have pixel floors (a 1 px core, no glow under 2 px), so the light
+they add depends on the frame's size. `evaluate`, `CityView.draw` and
+`pack_city_frame` take an optional `reference_width`: sprites are then sized as
+a frame that wide draws them and redrawn for this frame with the same share of
+its light, and the horizon glow band keeps its share of the frame height. Only
+Studio's "Match export brightness" sets it; `render_image` (Export,
+`render --gpu`) never does. See [decisions](decisions.md).
 
 The light math (pool falloff, glow core and wings, knee, tone map) is a
 line-for-line WGSL port of the CPU functions. `tests/test_gpu_parity.py` renders

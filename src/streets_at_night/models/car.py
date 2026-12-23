@@ -37,6 +37,11 @@ class CarLightPair:
     direction to approximate the separation between the two headlights (or
     taillights). A third, illumination-only ``LightSource`` at the car center
     carries the directional headlight-cone ground pool.
+
+    Attributes:
+        road: Index in Scene.road_segments of the road the car is on, set by
+            the car placer; -1 for a car placed on its own. On a bridge the
+            car stands on that road's deck.
     """
 
     def __init__(
@@ -66,6 +71,7 @@ class CarLightPair:
                 pool. If None, one is created from config.taillight_colors.
         """
         self.travel_bearing = travel_bearing
+        self.road = -1
         self._rng = rng
         self._config = config
         headlight_pool = headlight_pool if headlight_pool is not None else ColorPool(config.headlight_colors.colors, rng)

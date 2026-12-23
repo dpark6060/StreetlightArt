@@ -4,7 +4,8 @@
 possible) and renders it starting from the config camera. All settings live in
 a menu bar: File (Save, Save As, Export), Edit (Undo), one menu per settings
 category whose items open settings panels (``gpu.studio_menus``, drawn by
-``gpu.ui``), View, and Window. Panels float, several can be open, and they dock
+``gpu.ui``), View, and Window. File and Edit items have keyboard shortcuts
+(``gpu.ui.shortcuts``). Panels float, several can be open, and they dock
 together; each has a Revert button. A status bar along the bottom shows
 progress and fps. Drag to orbit, shift + drag to pan, scroll to zoom. Edits
 re-render immediately; edits that move lights or change baked geometry are
@@ -38,8 +39,14 @@ from .studio_spec import max_work
 from .ui.history import EditHistory
 from .ui.popouts import PopoutManager
 from .ui.save_dialog import SaveConfigDialog
+from .ui.shortcuts import MenuAction, Shortcut, draw_action_menu, get_shortcut_actions
 
 _WINDOW_SIZE: t.Tuple[int, int] = (1600, 900)
+
+_SAVE_KEYS = Shortcut(imgui.Key.s)
+_SAVE_AS_KEYS = Shortcut(imgui.Key.s, shift=True)
+_EXPORT_KEYS = Shortcut(imgui.Key.e)
+_UNDO_KEYS = Shortcut(imgui.Key.z)
 
 # Changes Edit > Undo can take back.
 _UNDO_LIMIT: int = 10
@@ -49,6 +56,14 @@ _DEFAULT_SAVE_PATH: Path = Path("scene_config.toml")
 
 # Live view quality choices; Low point-samples windows, High area-integrates them.
 _VIEW_QUALITIES: t.List[str] = ["Low", "High"]
+
+_MATCH_EXPORT_LABEL: str = "Match export brightness"
+_MATCH_EXPORT_TIP: str = (
+    "Show the light level the export has. Sizes set in pixels (the 1 pixel "
+    "minimum lamp core, the horizon glow band) are a bigger part of this window "
+    "than of the export, so the view is otherwise brighter than the export. "
+    "View only: not saved, and Export is the same either way."
+)
 
 _CAMERA_HINT: str = "drag: orbit   shift+drag: pan   scroll: zoom"
 
@@ -121,6 +136,7 @@ class StudioApp:
         self._quality = quality
         self._cache_dir = cache_dir
         self._view_quality = 0                       # index into _VIEW_QUALITIES; session only
+        self._match_export = False                   # View > Match export brightness; session only
         self._popouts = PopoutManager()
         self._history = EditHistory(config, _UNDO_LIMIT)
         self._save_dialog = SaveConfigDialog()
@@ -150,6 +166,7 @@ class StudioApp:
         self._orbit = OrbitCamera.from_camera(
             cam, cam.near * _MIN_DISTANCE_NEAR_MULT, cam.far * _MAX_DISTANCE_FAR_MULT
         )
+        self._orbit.set_terrain(terrain)
         self._dragging = False
         self._last_pointer = (0.0, 0.0)
         self._canvas.add_event_handler(self._on_pointer, "pointer_down", "pointer_up", "pointer_move")
@@ -176,7 +193,10 @@ class StudioApp:
         self._poll_save_dialog()
         target = self._context.get_current_texture().create_view()
         high_quality = _VIEW_QUALITIES[self._view_quality] == "High"
-        self._view.draw(self._camera(width, height), target, (width, height), high_quality)
+        reference_width = self._export_size()[0] if self._match_export else None
+        self._view.draw(
+            self._camera(width, height), target, (width, height), high_quality, reference_width
+        )
         self._imgui.render()
         self._frame_times = [*self._frame_times[-29:], time.perf_counter()]
 
@@ -187,45 +207,43 @@ class StudioApp:
     def _draw_ui(self) -> None:
         """Menu bar, open settings panels, status bar; records and routes every edit."""
         entries = get_studio_entries(self._config)
-        undo = False
+        file_actions, edit_actions = self._file_actions(), self._edit_actions()
+        picked = get_shortcut_actions(file_actions + edit_actions)
         if imgui.begin_main_menu_bar():
-            self._draw_file_menu()
-            undo = self._draw_edit_menu()
+            picked += draw_action_menu("File", file_actions)
+            picked += draw_action_menu("Edit", edit_actions)
             self._popouts.draw_menus(entries, self._config)
             self._draw_view_menu()
             self._draw_window_menu()
             imgui.end_main_menu_bar()
         edits = self._popouts.draw_windows(entries, self._config)
         self._history.record(edits, imgui.is_any_item_active())
-        if undo:
-            # After the panels: this frame's entries point at objects the undo replaces.
-            edits += self._undo()
+        # After the panels: this frame's entries point at objects Undo replaces.
+        for action in picked:
+            action.run()
         self._draw_status_bar()
         self._route(edits)
 
-    def _draw_file_menu(self) -> None:
-        if not imgui.begin_menu("File"):
-            return
-        if self._config_path is not None:
-            if imgui.menu_item_simple(f"Save to {self._config_path.name}"):
-                self._save()
+    def _file_actions(self) -> t.List[MenuAction]:
+        """The File menu's items as they stand this frame."""
+        if self._config_path is None:
+            save = MenuAction("Save (no config file)", _SAVE_KEYS, self._save, enabled=False)
         else:
-            imgui.menu_item_simple("Save (no config file)", enabled=False)
-        if imgui.menu_item_simple("Save As...", enabled=not self._save_dialog.is_open):
-            self._save_dialog.open((self._config_path or _DEFAULT_SAVE_PATH).resolve())
-        if imgui.menu_item_simple(f"Export ({self._quality})"):
-            self._export()
-        imgui.end_menu()
+            save = MenuAction(f"Save to {self._config_path.name}", _SAVE_KEYS, self._save)
+        return [
+            save,
+            MenuAction(
+                "Save As...", _SAVE_AS_KEYS, self._open_save_dialog,
+                enabled=not self._save_dialog.is_open,
+            ),
+            MenuAction(f"Export ({self._quality})", _EXPORT_KEYS, self._export),
+        ]
 
-    def _draw_edit_menu(self) -> bool:
-        """The Edit menu; True when Undo was picked."""
-        if not imgui.begin_menu("Edit"):
-            return False
+    def _edit_actions(self) -> t.List[MenuAction]:
+        """The Edit menu's items as they stand this frame."""
         count = len(self._history)
-        picked = imgui.menu_item_simple("Undo", enabled=count > 0)
-        imgui.set_item_tooltip(f"Take back the last change ({count} of the last {_UNDO_LIMIT} kept).")
-        imgui.end_menu()
-        return picked
+        tooltip = f"Take back the last change ({count} of the last {_UNDO_LIMIT} kept)."
+        return [MenuAction("Undo", _UNDO_KEYS, self._undo, enabled=count > 0, tooltip=tooltip)]
 
     def _draw_view_menu(self) -> None:
         if not imgui.begin_menu("View"):
@@ -238,6 +256,10 @@ class StudioApp:
                 "High integrates windows over each pixel like the CPU render. "
                 "Export always renders High."
             )
+        imgui.separator()
+        if imgui.menu_item_simple(_MATCH_EXPORT_LABEL, selected=self._match_export):
+            self._match_export = not self._match_export
+        imgui.set_item_tooltip(_MATCH_EXPORT_TIP)
         imgui.end_menu()
 
     def _draw_window_menu(self) -> None:
@@ -258,10 +280,10 @@ class StudioApp:
         busy = self._job is not None or self._pending
         imgui.text_colored(_BUSY_COLOR if busy else _READY_COLOR, self._status)
         imgui.same_line()
-        imgui.text_disabled(
-            f"   {self._fps():.0f} fps   view: {_VIEW_QUALITIES[self._view_quality]}"
-            f"   {_CAMERA_HINT}"
-        )
+        view = _VIEW_QUALITIES[self._view_quality]
+        if self._match_export:
+            view += ", export brightness"
+        imgui.text_disabled(f"   {self._fps():.0f} fps   view: {view}   {_CAMERA_HINT}")
         imgui.end()
 
     def _fps(self) -> float:
@@ -326,13 +348,13 @@ class StudioApp:
             self._view.set_lights(*job.result)
         else:
             self._view.set_geometry(job.result)
+            self._orbit.set_terrain(job.result.terrain)
         self._status = "Ready" if not self._pending else self._status
 
-    def _undo(self) -> t.List[str]:
-        """Take back the newest change; returns the work it needs redone."""
-        works = self._history.undo()
+    def _undo(self) -> None:
+        """Take back the newest change and redo the work it caused."""
+        self._route(self._history.undo())
         self._status = f"Undid a change ({len(self._history)} left to undo)"
-        return works
 
     # ------------------------------------------------------------------
     # Save / Export
@@ -342,6 +364,10 @@ class StudioApp:
         write_config(self._config, self._config_path)
         self._status = f"Saved {self._config_path.name} {time.strftime('%H:%M:%S')}"
 
+    def _open_save_dialog(self) -> None:
+        """Show Save As, starting at the current config file."""
+        self._save_dialog.open((self._config_path or _DEFAULT_SAVE_PATH).resolve())
+
     def _poll_save_dialog(self) -> None:
         """Save to the path picked in Save As, which becomes the Save target."""
         path = self._save_dialog.poll()
@@ -350,9 +376,13 @@ class StudioApp:
         self._config_path = path
         self._save()
 
-    def _export(self) -> None:
+    def _export_size(self) -> t.Tuple[int, int]:
+        """(width, height) in pixels of the quality preset Export renders at."""
         preset = self._config.quality_presets[self._quality]
-        size = (preset.width, preset.height)
+        return preset.width, preset.height
+
+    def _export(self) -> None:
+        size = self._export_size()
         image = self._view.render_image(self._camera(*size), size)
         region = self._config.region_name or "city"
         out = Path("output") / f"{region}_studio_{time.strftime('%Y%m%d_%H%M%S')}.png"

@@ -8,17 +8,26 @@ import pytest
 
 pytest.importorskip("wgpu")
 
+import wgpu
+
 from streets_at_night.camera.camera import Camera
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.schema import FloatRange, KelvinRange, SceneConfig
 from streets_at_night.config.serde import dataclass_from_dict
-from streets_at_night.gpu.gpu_scene import webgpu_view_projection
+from streets_at_night.gpu.gpu_scene import pack_pool_lights, webgpu_view_projection
+from streets_at_night.gpu.light_table import CITY_POOL_FLOATS
 from streets_at_night.models.building import Building
-from streets_at_night.models.illumination import BeamIllumination
+from streets_at_night.models.illumination import (
+    BeamIllumination,
+    ConeIllumination,
+    DirectionalConeIllumination,
+)
 from streets_at_night.models.light_source import LightSource, LightTag
-from streets_at_night.models.road_segment import RoadSegment
+from streets_at_night.models.road_segment import BridgeSpan, RoadSegment
 from streets_at_night.models.road_types import RoadType
 from streets_at_night.models.terrain import Terrain
+from streets_at_night.rendering.building_light import SurfacePoints, get_caught_light
+from streets_at_night.rendering.illumination_pass import _apply_soft_knee
 
 try:
     from streets_at_night.gpu.city_view import CityView
@@ -110,8 +119,9 @@ def _pool_light():
     )
 
 
-def test_pool_lights_ground_but_not_the_roof(config, camera):
+def test_pool_lights_only_the_ground_at_reflectance_0(config, camera):
     # Arrange — glow off so only the ground pool differs
+    config.buildings.reflectance = 0.0
     config.windows.styles["commercial"].lit_fraction = 0.0
     config.atmosphere.glow_max_alpha = 0
     config.lights.streetlights.highway[0].profile.brightness_max = 1.0
@@ -243,6 +253,350 @@ def test_pool_lights_sloped_ground(config):
     assert lit[pixel].sum() > dark[pixel].sum() + 10
 
 
+@pytest.fixture
+def bridge_view(config, valley_bridge):
+    """The valley bridge moved clear of the test building, and a camera above it.
+
+    Returns:
+        tuple: (roads, camera, point on the deck, point on the valley floor
+        straight below it, which the deck doesn't hide from this camera).
+    """
+    config.terrain.enabled = True
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    config.atmosphere.glow_max_alpha = 0
+    profile = config.lights.streetlights.highway[0].profile
+    profile.brightness_min = profile.brightness_max = 1.0
+    valley_bridge[0].geometry[:, 1] = -100.0
+    camera = Camera(
+        position=np.array([0.0, -190.0, 160.0]), target=np.array([0.0, -100.0, 90.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=1.0, far=5000.0,
+    )
+    return valley_bridge, camera, (4.0, -100.0, 100.0), (4.0, -100.0, 71.2)
+
+
+def _valley_light(road):
+    """A highway streetlight at the middle of the valley bridge, on a road (-1: none)."""
+    light = _pool_light()
+    light.position = np.array([0.0, -100.0, 13.0])
+    light.tag = LightTag("streetlight", "highway", 0, road=road)
+    return light
+
+
+def test_bridge_is_drawn_over_the_valley_and_not_on_its_floor(
+    config, bridge_view, valley_terrain
+):
+    """The road shows at deck height; the ground under it has no road on it."""
+    # Arrange
+    roads, camera, on_deck, on_floor = bridge_view
+    config.roads.export.highway.color = "#ffffff"
+
+    # Act
+    image = _render(config, camera, [], terrain=valley_terrain, roads=roads)
+
+    # Assert
+    assert image[_pixel(camera, on_deck)].min() > 150
+    assert image[_pixel(camera, on_floor)].max() < 30
+
+
+@pytest.mark.parametrize("road, lit_point, dark_point", [(0, 2, 3), (-1, 3, 2)])
+def test_pool_lands_only_on_the_surface_its_light_stands_on(
+    config, bridge_view, valley_terrain, road, lit_point, dark_point
+):
+    """A bridge's light leaves the valley floor dark, and one below leaves the deck dark."""
+    # Arrange
+    roads, camera = bridge_view[:2]
+    lit_pixel = _pixel(camera, bridge_view[lit_point])
+    dark_pixel = _pixel(camera, bridge_view[dark_point])
+    before = _render(config, camera, [], terrain=valley_terrain, roads=roads)
+
+    # Act
+    after = _render(config, camera, [_valley_light(road)], terrain=valley_terrain, roads=roads)
+
+    # Assert
+    assert after[lit_pixel].sum() > before[lit_pixel].sum() + 10
+    assert np.abs(after[dark_pixel] - before[dark_pixel]).max() <= 1
+
+
+@pytest.fixture
+def approach_wall(config):
+    """The south wall of an approach climbing to a bridge, seen from the south.
+
+    The road runs along y = -100 on flat ground, 10 m wide, and bridges a road at
+    x = 0. At the points tested, x = -45, its top is 4.4 m up.
+
+    Returns:
+        callable: Light added at each named point by a streetlight at an (x, y),
+        on a road (-1: on the ground), as summed 8-bit values.
+    """
+    config.terrain.enabled = True
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    config.atmosphere.glow_max_alpha = 0
+    profile = config.lights.streetlights.highway[0].profile
+    profile.brightness_min = profile.brightness_max = 1.0
+    roads = [
+        RoadSegment(
+            geometry=np.array([[x, -100.0, 0.0] for x in (-500.0, -25.0, 25.0, 500.0)]),
+            road_type=RoadType.HIGHWAY, width=10.0, bridge_spans=(BridgeSpan(1, 2, 1),)),
+        RoadSegment(geometry=np.array([[0.0, -300.0, 0.0], [0.0, -50.0, 0.0]]),
+                    road_type=RoadType.HIGHWAY, width=10.0),
+    ]
+    camera = Camera(
+        position=np.array([-45.0, -160.0, 22.0]), target=np.array([-45.0, -100.0, 2.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=1.0, far=5000.0,
+    )
+    points = {
+        "ground": (-45.0, -106.0, 0.0), "foot": (-45.0, -105.0, 0.5),
+        "middle": (-45.0, -105.0, 2.2), "top": (-45.0, -105.0, 3.9),
+        "building": (5.0, 0.0, 2.0), "building ground": (5.0, -3.0, 0.0),
+    }
+    dark = _render(config, camera, [], roads=roads)
+
+    def get_added_light(xy, road=-1):
+        light = _pool_light()
+        light.position = np.array([*xy, 13.0])
+        light.tag = LightTag("streetlight", "highway", 0, road=road)
+        added = _render(config, camera, [light], roads=roads) - dark
+        return {name: added[_pixel(camera, point)].sum() for name, point in points.items()}
+
+    return get_added_light
+
+
+def test_approach_wall_catches_a_fading_share_of_a_light_in_front(approach_wall):
+    """The wall is lit less than the ground at its foot, and less further up."""
+    # Act
+    added = approach_wall((-45.0, -112.0))
+
+    # Assert
+    assert added["ground"] > added["foot"] + 30
+    assert added["foot"] > added["middle"] > added["top"] > 0
+
+
+def test_approach_wall_stays_dark_for_a_light_behind_it(approach_wall):
+    """A light on the ground across the road doesn't shine through."""
+    # Act
+    added = approach_wall((-45.0, -88.0))
+
+    # Assert — its pool does reach past the wall
+    assert added["ground"] > 30
+    assert added["foot"] == added["middle"] == added["top"] == 0
+
+
+def test_light_on_the_approach_spills_over_the_edge_only(approach_wall):
+    """The road's own light reaches the top of the wall but not its foot."""
+    # Act
+    added = approach_wall((-45.0, -100.0), road=0)
+
+    # Assert
+    assert added["top"] > 5
+    assert added["foot"] == added["ground"] == 0
+
+
+@pytest.mark.parametrize("reflectance", [0.0, 0.4])
+def test_reflectance_lights_buildings_and_leaves_approach_walls_alone(
+    approach_wall, config, reflectance
+):
+    """Bridges and approaches keep their own share, whatever buildings catch."""
+    # Arrange
+    config.buildings.reflectance = 0.0
+    wall_before = approach_wall((-45.0, -112.0))
+    config.buildings.reflectance = reflectance
+
+    # Act
+    wall_after = approach_wall((-45.0, -112.0))
+    added = approach_wall((5.0, -8.0))
+
+    # Assert
+    assert added["building ground"] > 30
+    assert (added["building"] > 10) == (reflectance > 0.0)
+    assert all(abs(wall_after[name] - wall_before[name]) <= 3 for name in wall_before)
+
+
+def _render_pools(config, camera, lights, pole_ground=0.0, raised=0.0):
+    """Render the test building under the given lights, untouched by the light table.
+
+    Args:
+        config (SceneConfig): Working config.
+        camera (Camera): Render camera.
+        lights (list[LightSource]): Lights, their heights above what they stand on.
+        pole_ground (float): Height of what they stand on; the building stands at 0 m.
+        raised (float): Its raised share: 0 for ground, 1 for a deck.
+
+    Returns:
+        np.ndarray: (H, W, 3) linear image.
+    """
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    frame, _, *rest = view._inputs(camera, _SIZE, True)
+    pools = np.zeros((len(lights), CITY_POOL_FLOATS), dtype=np.float32)
+    if lights:
+        pools[:, :-1] = pack_pool_lights(lights, camera, config)
+        pools[:, 2] += pole_ground
+        pools[:, 14:17] = pole_ground, 30.0, raised
+    image = view._renderer.render_offscreen(frame, pools, *rest, size=_SIZE)
+    return _srgb_to_linear(image.astype(np.float64))
+
+
+def _get_face_points(camera, on_roof):
+    """Where the test building's south wall or roof is seen at each pixel center.
+
+    Args:
+        camera (Camera): Render camera.
+        on_roof (bool): The roof at 12 m, else the wall at y = 0.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: (H, W, 3) points, and (H, W) True where
+        they're at least 0.3 m inside the face.
+    """
+    inverse = np.linalg.inv(webgpu_view_projection(camera).astype(np.float64))
+    cols, rows = np.meshgrid(np.arange(_SIZE[0]) + 0.5, np.arange(_SIZE[1]) + 0.5)
+    ndc = np.stack([cols / _SIZE[0] * 2 - 1, 1 - rows / _SIZE[1] * 2,
+                    np.full_like(cols, 0.5), np.ones_like(cols)], axis=-1)
+    far = ndc @ inverse.T
+    rays = far[..., :3] / far[..., 3:] - camera.position
+    axis, level = (2, 12.0) if on_roof else (1, 0.0)
+    points = camera.position + rays * ((level - camera.position[axis]) / rays[..., axis])[..., None]
+    other = 1 if on_roof else 2
+    inside = (np.abs(points[..., 0] - 5.0) < 4.7) & (points[..., other] > 0.3)
+    return points, inside & (points[..., other] < (9.7 if on_roof else 11.7))
+
+
+@pytest.mark.parametrize("on_roof, front_pole", [
+    (False, (3.0, -7.0, 9.0)), (False, (3.0, -14.0, 7.0)), (True, (3.0, -7.0, 9.0)),
+])
+def test_building_light_matches_the_cpu_render(config, camera, on_roof, front_pole):
+    """The WGSL and numpy versions light the same wall and roof by the same amount."""
+    # Arrange — a pole in front, nearer than it is tall or twice as far; one over the
+    # roof, a car and a sign facing the wall
+    config.buildings.reflectance = 0.8
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    config.grade.tonemap = "clip"
+    config.grade.exposure = 0.0
+    lights = [
+        LightSource(position=np.array(position), color=(255, 200, 120), brightness=0.8, size=0.0,
+                    glow_radius=0.0, illumination_intensity=0.8, illumination=model)
+        for position, model in (
+            (front_pole, BeamIllumination(140.0, 0.4, 2.0)),
+            ((7.0, 6.0, 17.0), BeamIllumination(120.0)),
+            ((6.0, -9.0, 0.7), DirectionalConeIllumination((0.0, 1.0), 25.0, 40.0, 1.5, 0.3)),
+            ((2.0, -1.0, 3.0), ConeIllumination(12.0, 1.5, 0.3)),
+        )
+    ]
+    grid, inside = _get_face_points(camera, on_roof)
+    count = int(inside.sum())
+    normal = (0.0, 0.0) if on_roof else (0.0, -1.0)
+    points = SurfacePoints(
+        grid[inside].astype(np.float32), np.tile(np.float32(normal), (count, 1)),
+        np.full(count, on_roof))
+    scene = SimpleNamespace(lights=lights, config=config)
+
+    # Act
+    gpu = _render_pools(config, camera, lights) - _render_pools(config, camera, [])
+    knee = config.lights.illumination
+    cpu = _apply_soft_knee(
+        0.8 * get_caught_light(points, scene, camera), knee.knee_start, knee.knee_max)
+
+    # Assert — within the 8-bit image's rounding
+    assert count > 300
+    assert cpu.max() > 0.05
+    np.testing.assert_allclose(gpu[inside], cpu, atol=0.008)
+
+
+@pytest.fixture
+def get_building_light(config, camera):
+    """A function giving the light one 8 m pole adds at a point of the test building.
+
+    Takes the pole's (x, y), the point, what the pole stands on (height, raised
+    share) and its beam angle; returns the brightest channel, linear.
+    """
+    config.buildings.reflectance = 1.0
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    dark = _render_pools(config, camera, [])
+
+    def get_light(xy, point, pole_ground=0.0, raised=0.0, beam=140.0):
+        light = LightSource(
+            position=np.array([*xy, 8.0]), color=(255, 200, 120), brightness=1.0, size=0.0,
+            glow_radius=0.0, illumination_intensity=1.0, illumination=BeamIllumination(beam))
+        added = _render_pools(config, camera, [light], pole_ground, raised) - dark
+        return added[_pixel(camera, point)].max()
+
+    return get_light
+
+
+def test_roof_below_the_poles_ground_fades_out_inside_the_pool(get_building_light):
+    """The pool must not outgrow its box there, which would cut it off in a hard line."""
+    # Arrange — ground 10 m above the 12 m roof; a 50 degree beam reaches 3.7 m
+    arrangement = {"pole_ground": 22.0, "beam": 50.0}
+
+    # Act
+    middle = get_building_light((5.0, 5.0), (5.0, 5.0, 12.0), **arrangement)
+    edge = get_building_light((5.0, 5.0), (8.6, 5.0, 12.0), **arrangement)
+
+    # Assert
+    assert middle > 0.1
+    assert edge < 0.02 * middle
+
+
+@pytest.mark.parametrize("deck, raised, is_lit", [(12.0, 1.0, True), (20.0, 1.0, False),
+                                                  (20.0, 0.0, True)])
+def test_roof_far_below_a_deck_gets_none_of_its_light(get_building_light, deck, raised, is_lit):
+    """A deck's light reaches a roof level with it, not one it stands high above."""
+    # Act
+    added = get_building_light((5.0, 5.0), (5.0, 5.0, 12.0), deck, raised)
+
+    # Assert
+    assert (added > 0.05) if is_lit else (added == 0.0)
+
+
+def test_wall_far_below_a_deck_gets_none_of_its_light(get_building_light):
+    """A deck's light reaches the wall beside it, not the foot far below."""
+    # Act
+    beside = get_building_light((5.0, -7.0), (5.0, 0.0, 10.5), 10.0, 1.0)
+    foot = get_building_light((5.0, -7.0), (5.0, 0.0, 3.0), 10.0, 1.0)
+
+    # Assert
+    assert beside > 0.05
+    assert foot == 0.0
+
+
+def test_lit_windows_keep_their_light_on_a_lit_wall(config, camera):
+    """Light on the wall adds to its windows, glow included, and never dims them."""
+    # Arrange
+    style = config.windows.styles["commercial"]
+    style.lit_fraction, style.brightness = 1.0, FloatRange(0.3, 0.3)
+    config.windows.glow_m = 0.6
+    light = _pool_light()
+    light.position = np.array([5.0, -7.0, 9.0])
+    config.buildings.reflectance = 0.0
+    before = _render_pools(config, camera, [light])
+    config.buildings.reflectance = 0.8
+
+    # Act
+    after = _render_pools(config, camera, [light])
+
+    # Assert
+    _, wall = _get_face_points(camera, on_roof=False)
+    assert before[wall].max() > 0.2
+    assert (after[wall] - before[wall]).max() > 0.02
+    assert (after - before).min() >= 0.0
+
+
+def test_building_light_shows_with_the_camera_beside_the_light(config):
+    """The camera can stand inside a light's box, which must not switch it off."""
+    # Arrange — 5 m up and 9 m from the wall, 2 m from the pole
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    camera = Camera(
+        position=np.array([5.0, -9.0, 5.0]), target=np.array([5.0, 0.0, 1.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+    light = _pool_light()
+    light.position = np.array([5.0, -7.0, 9.0])
+
+    # Act
+    added = _render_pools(config, camera, [light]) - _render_pools(config, camera, [])
+
+    # Assert
+    assert added[_pixel(camera, (5.0, 0.0, 1.0))].max() > 0.02
+
+
 def test_hill_hides_building_behind_it(config, camera):
     """A ridge between the camera and the building hides its lit windows."""
     # Arrange — a 45 m ridge along y = -30, between the camera (y = -60) and the wall (y = 0)
@@ -261,6 +615,46 @@ def test_hill_hides_building_behind_it(config, camera):
     wall = _pixel(camera, (5.0, 0.0, 6.0))
     assert open_ground[wall].sum() > 60
     assert hidden[wall].sum() < 15
+
+
+def _low_far_storefronts():
+    """Storefront lights 1 m off the ground, 12 to 16 km north of the origin.
+
+    Returns:
+        list[LightSource]: 400 lights.
+    """
+    return [
+        LightSource(
+            position=np.array([x, y, 1.0]), color=(255, 200, 120), brightness=1.0, size=0.0,
+            glow_radius=0.0, illumination_intensity=0.0, tag=LightTag("storefront"),
+        )
+        for x in np.linspace(-4000.0, 4000.0, 20) for y in np.linspace(12000.0, 16000.0, 20)
+    ]
+
+
+def test_low_far_lights_show_the_same_with_a_1m_near_plane(config):
+    """Depth must keep a light 1 m up apart from ground kilometers away, whatever the near plane."""
+    # Arrange
+    commercial = config.lights.commercial
+    commercial.storefront_brightness_min = commercial.storefront_brightness_max = 1.0
+    commercial.storefront_illumination_intensity = 0.0
+    commercial.storefront_glow_radius = 0.0
+    config.atmosphere.falloff_distance = 1e6
+    ground = Terrain.flat((-20000.0, -20000.0), 40000.0)
+    images = {}
+
+    # Act
+    for near in (1.0, 500.0):
+        camera = Camera(
+            position=np.array([0.0, 0.0, 3000.0]), target=np.array([0.0, 14000.0, 0.0]),
+            fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=near, far=20000.0,
+        )
+        images[near] = _render(config, camera, _low_far_storefronts(), terrain=ground)
+
+    # Assert — the 500 m near plane is the reference: its depth is precise either way
+    lit = images[500.0].max(axis=2) > 100
+    assert lit.sum() > 300
+    np.testing.assert_array_equal(images[1.0].max(axis=2) > 100, lit)
 
 
 def _srgb_to_linear(image):
@@ -295,3 +689,83 @@ def test_high_quality_windows_are_smooth_with_the_same_energy(config):
     high_wall = high[wall].sum(axis=2)
     assert high_wall.mean() == pytest.approx(low_wall.mean(), rel=0.3)
     assert high_wall.std() < 0.5 * low_wall.std()
+
+
+def _far_streetlights():
+    """225 highway streetlights in a grid around the origin, about 44 m apart.
+
+    Returns:
+        list[LightSource]: The lights; the light table re-derives their height,
+        brightness and glow from the config.
+    """
+    offsets = (np.arange(15) - 7) * 43.7
+    return [
+        LightSource(
+            position=np.array([x, y, 13.0]), color=(255, 200, 120), brightness=1.0,
+            size=0.0, glow_radius=0.0, illumination_intensity=0.0,
+            illumination=BeamIllumination(150.0), tag=LightTag("streetlight", "highway", 0),
+        )
+        for x in offsets for y in offsets
+    ]
+
+
+def _draw_live(view, camera, reference_width):
+    """Draw a _SIZE frame the way Studio's live view does and read it back.
+
+    Args:
+        view (CityView): The view to draw.
+        camera (Camera): Render camera.
+        reference_width (int | None): Width of the export to match, or None.
+
+    Returns:
+        np.ndarray: (H, W, 3) linear image.
+    """
+    width, height = _SIZE
+    texture = _DEVICE.create_texture(
+        size=(width, height, 1), format=wgpu.TextureFormat.rgba8unorm,
+        usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC,
+    )
+    view.draw(camera, texture.create_view(), _SIZE, True, reference_width)
+    # 320 px * 4 bytes is already a multiple of the 256-byte row alignment.
+    data = _DEVICE.queue.read_texture(
+        {"texture": texture, "origin": (0, 0, 0)},
+        {"offset": 0, "bytes_per_row": width * 4, "rows_per_image": height},
+        (width, height, 1),
+    )
+    image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)[:, :, :3]
+    return _srgb_to_linear(image.astype(np.float64))
+
+
+def test_draw_with_reference_width_adds_the_light_the_wide_frame_has(config):
+    """Far lamps with 1 px cores, and glows too small to draw at this size, add
+    several times the wide frame's light to a small frame; matched, the same."""
+    # Arrange — lamps 2.9 km away: cores under a pixel at both sizes, glows
+    # 2.3 px in the wide frame and 0.6 px (dropped) in the small one
+    profile = config.lights.streetlights.highway[0].profile
+    profile.brightness_min = profile.brightness_max = 1.0
+    profile.illumination_intensity = 0.0
+    profile.glow_radius = 6.0
+    config.atmosphere.glow_tail_strength = 0.0
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    config.grade.tonemap = "clip"
+    camera = Camera(
+        position=np.array([0.0, -2500.0, 1500.0]), target=np.array([0.0, 0.0, 0.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=1.0, far=10000.0,
+    )
+    wide_size = (_SIZE[0] * 4, _SIZE[1] * 4)
+    dark = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    lit = CityView(_scene(camera, _far_streetlights()), config, "rgba8unorm", _FLAT,
+                   device=_DEVICE)
+    wide = (
+        _srgb_to_linear(lit.render_image(camera, wide_size).astype(np.float64)).mean()
+        - _srgb_to_linear(dark.render_image(camera, wide_size).astype(np.float64)).mean()
+    )
+    small_dark = _draw_live(dark, camera, None).mean()
+
+    # Act
+    plain = _draw_live(lit, camera, None).mean() - small_dark
+    matched = _draw_live(lit, camera, wide_size[0]).mean() - small_dark
+
+    # Assert
+    assert plain > 3.0 * wide
+    assert matched == pytest.approx(wide, rel=0.1)

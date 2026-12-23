@@ -8,6 +8,7 @@ import wgpu
 from ..camera.camera import Camera
 from ..config.schema import SceneConfig
 from ..models.terrain import Terrain
+from ..rendering.building_light import lights_buildings
 from ..rendering.color_space import srgb255_to_linear
 from ..rendering.window_table import BuildingKeys, build_window_table
 from .city_buffers import CityGeometry, build_city_geometry
@@ -52,10 +53,11 @@ class CityView:
         geometry = build_city_geometry(scene, config, terrain)
         self._renderer.set_geometry(geometry)
         self._terrain = terrain
+        self._decks = geometry.decks
         self._building_points = geometry.building_points
         self._building_keys = BuildingKeys.from_buildings(scene.buildings)
         self.refresh_windows()
-        self._table = build_light_table(scene, config, scene.camera, terrain)
+        self._table = build_light_table(scene, config, scene.camera, terrain, self._decks)
         self._light_key: t.Optional[tuple] = None
         self._light_cache: t.Tuple[np.ndarray, np.ndarray, np.ndarray, float] = ()
 
@@ -83,7 +85,7 @@ class CityView:
                 (the table recovers each light's random draws against it).
         """
         self._table = build_light_table(
-            placed_scene, placement_config, self.scene.camera, self._terrain
+            placed_scene, placement_config, self.scene.camera, self._terrain, self._decks
         )
         self._light_key = None
 
@@ -93,6 +95,7 @@ class CityView:
         target: wgpu.GPUTextureView,
         size: t.Tuple[int, int],
         high_quality: bool = False,
+        reference_width: t.Optional[int] = None,
     ) -> None:
         """Render one frame into a texture view.
 
@@ -102,21 +105,27 @@ class CityView:
             size (tuple[int, int]): (width, height) in pixels.
             high_quality (bool): Area-integrated windows (as the CPU and
                 Export render them) instead of the cheaper point test.
+            reference_width (int, optional): Give light cores, glows and the
+                horizon glow band the share of the frame's light they have in
+                a frame this wide (the export); None sizes them in this
+                frame's own pixels.
         """
-        self._renderer.render(*self._inputs(camera, size, high_quality), target, size)
+        inputs = self._inputs(camera, size, high_quality, reference_width=reference_width)
+        self._renderer.render(*inputs, target, size)
 
     def set_geometry(self, geometry: CityGeometry) -> None:
         """Upload rebuilt static geometry (call on the thread that renders).
 
-        Lights move onto the geometry's terrain.
+        Lights move onto the geometry's terrain and bridge decks.
 
         Args:
             geometry (CityGeometry): From build_city_geometry.
         """
         self._renderer.set_geometry(geometry)
         self._terrain = geometry.terrain
+        self._decks = geometry.decks
         self._building_points = geometry.building_points
-        self._table = set_light_ground(self._table, geometry.terrain)
+        self._table = set_light_ground(self._table, geometry.terrain, geometry.decks)
         self._light_key = None
 
     def render_image(
@@ -142,17 +151,25 @@ class CityView:
         size: t.Tuple[int, int],
         high_quality: bool,
         encode_srgb: t.Optional[bool] = None,
+        reference_width: t.Optional[int] = None,
     ) -> tuple:
-        """Frame uniforms + (cached per camera) light buffers + sky color."""
+        """Leading arguments of CityRenderer.render; lights cached per camera and reference width."""
         width, height = size
-        key = (tuple(camera.position), tuple(camera.target), camera.fov_deg, size)
+        key = (
+            tuple(camera.position), tuple(camera.target), camera.fov_deg, size, reference_width,
+        )
         if key != self._light_key:
-            pools, sprites = evaluate(self._table, self.config, camera, width)
+            pools, sprites = evaluate(self._table, self.config, camera, width, reference_width)
             stars = build_stars(camera, width, height, self.config)
             nearest = get_nearest_building_m(camera, self._building_points)
             self._light_cache = (pools, sprites, stars, nearest)
             self._light_key = key
         pools, sprites, stars, nearest = self._light_cache
         encode = self._encode_srgb if encode_srgb is None else encode_srgb
-        frame = pack_city_frame(camera, width, height, self.config, encode, high_quality, nearest)
-        return frame, pools, sprites, stars, srgb255_to_linear(SKY_COLOR)
+        frame = pack_city_frame(
+            camera, width, height, self.config, encode, high_quality, nearest, reference_width
+        )
+        return (
+            frame, pools, sprites, stars, srgb255_to_linear(SKY_COLOR),
+            lights_buildings(self.config),
+        )

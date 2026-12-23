@@ -133,6 +133,27 @@ def test_place_streetlights_skips_segments_with_none_profile(
     assert segment.fixture_profile is None
 
 
+@mock.patch("streets_at_night.placement.streetlight_placer.create_fixture_pool", autospec=True)
+def test_place_streetlights_tags_each_light_with_its_road(
+    mock_pool_factory, sample_profile, light_config, rng
+):
+    """The road's index lets the GPU renderer stand a light on its bridge."""
+    # Arrange — two roads far enough apart that no light is dropped as a duplicate
+    mock_pool_factory.return_value.pick.return_value = sample_profile
+    segments = [
+        RoadSegment(geometry=np.array([[0.0, y, 0.0], [200.0, y, 0.0]]),
+                    road_type=RoadType.MAJOR_ROAD, width=8.0)
+        for y in (0.0, 500.0)
+    ]
+
+    # Act
+    lights = place_streetlights(segments, light_config, rng)
+
+    # Assert
+    assert {light.tag.road for light in lights} == {0, 1}
+    assert all(light.tag.road == (light.position[1] > 250.0) for light in lights)
+
+
 @mock.patch("streets_at_night.placement.streetlight_placer.create_fixture_pool")
 def test_place_streetlights_returns_light_sources(
     mock_pool_factory, sample_profile, straight_segment, rng

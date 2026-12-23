@@ -6,6 +6,36 @@ tags: [data, cache, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## Bridges come from the unmerged network, in their own file (2026-12-22, uncommitted)
+
+Bridge heights need to know which part of a road is a bridge and on what layer.
+
+- **Unmerged pieces, not the merged edge's tag.** osmnx merges the ways between
+  two intersections and records only the tag values it finds, so a long edge
+  with one short bridge reads as all bridge. `load_bridges` asks for the same
+  network with `simplify=False` and keeps the bridge pieces; `add_bridge_spans`
+  finds each piece in a road by its two points, which are the same OSM nodes.
+  1673 of San Bernardino's 1732 pieces and 1385 of Rochester's 1396 are found
+  in the roads files; the rest match no road there and were not looked into.
+- **The roads gpkg is not rebuilt.** osmnx picks merged tags through a `set`, so
+  a rebuild from the same response can choose another `highway`, `name` or
+  `ref` and reshuffle the city's lights. The roads cache key and schema stay
+  as they were.
+- **No download.** The responses saved with the roads already hold both tags.
+  If the response is gone and the download fails in any way, the scene loads
+  without bridges. osmnx's rate limit is off for this one query, because
+  offline it sleeps 60 s before failing.
+- **Loaded with terrain off too**, though only terrain uses it. Studio turns
+  terrain on live from the roads it already has, so skipping bridges would mean
+  re-reading and re-matching the roads there and telling bridgeless cached
+  scenes apart. Cost: with no response and no connection, no load is cached.
+- **Missing or unreadable `layer` is 1.** `bridge=no` and `low_water_crossing`
+  don't raise the road.
+- Scene cache v9 (spans on segments, road index on lights and cars).
+
+Rejected: adding `bridge`/`layer` columns to the roads file (whole-edge values,
+and a forced rebuild of every existing file).
+
 ## Cache keys must cover everything the content depends on (2026-07-03)
 
 Under-keyed caches were the biggest bug source in the July audit. Every cache

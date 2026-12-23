@@ -271,6 +271,13 @@ BUILDING_FIELDS: t.List[Field] = [
           "%.0f"),
 ]
 
+SURFACE_FIELDS: t.List[Field] = [
+    Field("reflectance", "Reflectance",
+          "How much light walls and roofs catch from nearby streetlights, parking lights and "
+          "headlights. 0 leaves buildings dark.", "slider", 0, 1,
+          RENDER),
+]
+
 GROUND_FIELDS: t.List[Field] = [
     Field("zones.colors.default_ground", "Ground", "Color of ground outside any zone.",
           "color", work=GEOMETRY),
@@ -429,9 +436,10 @@ def build_sections(config: SceneConfig) -> t.List[Section]:
         Section("Cars", "Traffic", [cars], TRAFFIC_FIELDS),
     ]
     if config.buildings is not None:
-        sections.append(
+        sections += [
             Section("Buildings", "Walls and roofs", [config.buildings], BUILDING_FIELDS),
-        )
+            Section("Buildings", "Surface", [config.buildings], SURFACE_FIELDS),
+        ]
     sections += [
         Section("Ground", "Ground and road colors", [config], GROUND_FIELDS),
         Section("Scene", "Ground pools", [config], POOL_FIELDS),

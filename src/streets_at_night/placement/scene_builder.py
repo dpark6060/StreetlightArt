@@ -18,7 +18,7 @@ from ..camera.coordinates import CoordinateTransformer, convert_road_geometry
 from ..config.schema import SceneConfig
 from ..data.zone_builder import build_zones
 from ..models.building import Building
-from ..models.road_segment import RoadSegment, get_default_width
+from ..models.road_segment import BridgeSpan, RoadSegment, get_default_width
 from ..models.road_types import RoadType
 from .building_builder import build_buildings
 from .car_placer import place_cars
@@ -65,12 +65,17 @@ def build_scene(
         else [False] * len(road_types)
     )
     road_keys = _road_keys(roads_gdf)
+    bridge_spans = (
+        list(roads_gdf["bridge_spans"])
+        if "bridge_spans" in roads_gdf.columns
+        else [()] * len(road_types)
+    )
 
     assert len(road_types) == len(geom_arrays), (
         f"Road type count ({len(road_types)}) != geometry count ({len(geom_arrays)})"
     )
 
-    segments = _build_road_segments(geom_arrays, road_types, oneways, road_keys)
+    segments = _build_road_segments(geom_arrays, road_types, oneways, road_keys, bridge_spans)
     residential_zones, commercial_zones, dark_zones = _build_zones_if_available(
         land_use_gdf, buildings_gdf, transformer, config
     )
@@ -312,22 +317,27 @@ def _build_road_segments(
     road_types: t.List[RoadType],
     oneways: t.List[bool],
     road_keys: t.List[t.Optional[str]],
+    bridge_spans: t.List[t.Tuple[BridgeSpan, ...]],
 ) -> t.List[RoadSegment]:
-    """Create RoadSegment objects from geometry arrays, road types, oneway flags, and keys.
+    """Create RoadSegment objects from parallel per-segment lists.
 
     Args:
         geom_arrays (list[np.ndarray]): ENU geometry arrays, one per segment.
         road_types (list[RoadType]): Road type for each segment.
         oneways (list[bool]): One-way flag for each segment.
         road_keys (list[str | None]): Road identity for each segment.
+        bridge_spans (list[tuple[BridgeSpan, ...]]): Bridge stretches of each segment.
 
     Returns:
         list[RoadSegment]: Constructed road segments.
     """
     segments = []
-    for geom, road_type, oneway, road_key in zip(geom_arrays, road_types, oneways, road_keys):
+    for geom, road_type, oneway, road_key, spans in zip(
+        geom_arrays, road_types, oneways, road_keys, bridge_spans
+    ):
         width = get_default_width(road_type)
         segments.append(RoadSegment(
             geometry=geom, road_type=road_type, width=width, oneway=oneway, road_key=road_key,
+            bridge_spans=spans,
         ))
     return segments

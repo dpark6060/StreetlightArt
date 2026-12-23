@@ -3,10 +3,11 @@
 Everything here is static per scene build. The ground is one terrain surface:
 the renderer draws the terrain grid and paints it per pixel from a top-down
 zone color map (rendered once from the zone triangles here) and from the road
-segments, found through a grid of cells. Roads are never separate geometry, so
-nothing can flicker against the ground. Buildings sit on the terrain: each
-one's base is the lowest ground under its footprint. Light buffers live in
-gpu_scene and light_table because they change with config edits.
+segments, found through a grid of cells. Roads on the ground are never separate
+geometry, so nothing can flicker against it; with terrain on, bridges and the
+roads climbing to them are decks of their own (deck_buffers). Buildings sit on
+the terrain: each one's base is the lowest ground under its footprint. Light
+buffers live in gpu_scene and light_table because they change with config edits.
 """
 
 import typing as t
@@ -19,8 +20,10 @@ from ..config.schema import SceneConfig
 from ..models.road_types import RoadType
 from ..models.terrain import Terrain
 from ..rendering.color_space import srgb255_to_linear
+from ..scene.bridge_decks import BridgeDecks, build_bridge_decks
 from ..scene.ground_tiles import _get_zone_yard_color
 from ..utils.colors import hex_to_rgb
+from .deck_buffers import DECK_FLOATS, build_deck_triangles, get_painted_edges
 
 # Zone triangle vertex: map position (2, clip space of the zone map) + linear color (3).
 ZONE_FLOATS: int = 5
@@ -115,6 +118,8 @@ class CityGeometry:
         wall_vertices: (W,) WALL_VERTEX_DTYPE wall triangles.
         walls: (K, WALL_FLOATS) per-wall records.
         building_points: (B, 3) each building's centroid at its base height.
+        decks: Roads raised off the terrain at bridges; none when [terrain] is off.
+        deck_triangles: (D, DECK_FLOATS) triangles of those roads.
     """
 
     terrain: Terrain
@@ -126,6 +131,8 @@ class CityGeometry:
     wall_vertices: np.ndarray
     walls: np.ndarray
     building_points: np.ndarray
+    decks: BridgeDecks
+    deck_triangles: np.ndarray
 
 
 def build_city_geometry(scene: t.Any, config: SceneConfig, terrain: Terrain) -> CityGeometry:
@@ -140,9 +147,15 @@ def build_city_geometry(scene: t.Any, config: SceneConfig, terrain: Terrain) -> 
         CityGeometry: The arrays.
     """
     wall_vertices, walls, roofs, points = _buildings(scene.buildings, config, terrain)
-    roads = _road_segments(scene.road_segments, config)
+    # Flat ground at 0 m has nothing to bridge.
+    decks = BridgeDecks({})
+    if config.terrain.enabled:
+        decks = build_bridge_decks(scene.road_segments, terrain)
+    roads = _road_segments(scene.road_segments, config, decks)
     return CityGeometry(
         terrain=terrain,
+        decks=decks,
+        deck_triangles=_deck_triangles(scene.road_segments, config, decks, terrain),
         ground_color=np.array(srgb255_to_linear(hex_to_rgb(config.zones.colors.default_ground)),
                               dtype=np.float32),
         zones=_zone_map(scene, config),
@@ -241,24 +254,55 @@ def _triangles(polygons: t.List[t.Any]) -> t.Tuple[np.ndarray, np.ndarray]:
 # ---------------------------------------------------------------------------
 
 
-def _road_segments(segments: t.List[t.Any], config: SceneConfig) -> np.ndarray:
-    """One record per polyline edge of every road, in scene order (the draw order).
+def _get_road_color(segment: t.Any, config: SceneConfig) -> t.Tuple[float, float, float]:
+    """A road's linear export color."""
+    style = getattr(config.roads.export, _ROAD_STYLE_KEY[segment.road_type])
+    return srgb255_to_linear(hex_to_rgb(style.color))
+
+
+def _deck_triangles(
+    segments: t.List[t.Any], config: SceneConfig, decks: BridgeDecks, terrain: Terrain
+) -> np.ndarray:
+    """Triangles of every raised road.
 
     Args:
         segments (list[RoadSegment]): Scene road segments.
         config (SceneConfig): Working config (export road colors).
+        decks (BridgeDecks): The raised roads.
+        terrain (Terrain): Ground under them.
+
+    Returns:
+        np.ndarray: (D, DECK_FLOATS) float32 vertices.
+    """
+    parts = [
+        build_deck_triangles(profile, _get_road_color(segments[road], config), terrain)
+        for road, profile in decks.profiles.items()
+    ]
+    return np.concatenate([np.zeros((0, DECK_FLOATS), dtype=np.float32), *parts])
+
+
+def _road_segments(
+    segments: t.List[t.Any], config: SceneConfig, decks: BridgeDecks
+) -> np.ndarray:
+    """One record per painted polyline edge of every road, in scene order (the draw order).
+
+    Args:
+        segments (list[RoadSegment]): Scene road segments.
+        config (SceneConfig): Working config (export road colors).
+        decks (BridgeDecks): Raised roads; only their parts on the ground are painted.
 
     Returns:
         np.ndarray: (S, ROAD_SEGMENT_FLOATS) float32.
     """
-    style = config.roads.export
     records = []
-    for segment in segments:
+    for road, segment in enumerate(segments):
         geom = segment.geometry
         if geom is None or len(geom) < 2:
             continue
-        color = srgb255_to_linear(hex_to_rgb(getattr(style, _ROAD_STYLE_KEY[segment.road_type]).color))
+        color = _get_road_color(segment, config)
         p0, p1 = geom[:-1, :2], geom[1:, :2]
+        if road in decks.profiles:
+            p0, p1 = get_painted_edges(decks.profiles[road])
         keep = np.linalg.norm(p1 - p0, axis=1) > 1e-6
         if not keep.any():
             continue
@@ -372,6 +416,7 @@ def _buildings(
     # Index into the window table built over the same building list.
     walls[:, 4] = building_index.view(np.float32)
     walls[:, 5] = edge_index
+    walls[:, 6] = np.arctan2(normal[:, 1], normal[:, 0])
     walls[:, 8:10] = wall_centroids
     walls[:, 10] = base
 

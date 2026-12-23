@@ -16,7 +16,8 @@ the defaults. Field-by-field reference: `docs/config.md`.
 
 Configs are split in two (`config/layers.py`):
 
-- **Place file** (`scene_config.toml`, `scene_config_NewDevmode_Rochester.toml`):
+- **Place file** (`scene_config.toml`, `scene_config_NewDevmode_Rochester.toml`,
+  and `scene_config_SanBernardino_Terrain.toml`, San Bernardino on its hills):
   region name, seed, camera, bounds, devmode. It names a look with
   `look = "looks/night_v2.toml"` (path relative to the place file).
 - **Look file** (`looks/night.toml`, `looks/night_v2.toml`): lights, zones,

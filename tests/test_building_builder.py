@@ -51,6 +51,7 @@ def building_config() -> BuildingConfig:
         wall_color="#0B0A09",
         roof_color="#080807",
         face_shade_strength=0.2,
+        reflectance=0.4,
         height_defaults={"house": 4.5, "retail": 6.5, "default": 5.0},
     )
 

@@ -19,6 +19,7 @@ from streets_at_night.config.schema import (
 from streets_at_night.models.building import Building
 from streets_at_night.rendering.building_pass import (
     FacingWall,
+    _accumulate_band_window,
     _accumulate_building_windows,
     _accumulate_subpixel_window,
     _accumulate_window_cell,
@@ -66,6 +67,7 @@ def building_config() -> BuildingConfig:
         wall_color="#0B0A09",
         roof_color="#080807",
         face_shade_strength=0.2,
+        reflectance=0.4,
         height_defaults={"default": 5.0},
     )
 
@@ -657,6 +659,176 @@ def test_accumulate_building_windows_deterministic_across_repeated_runs(
     assert np.array_equal(buffer_a, buffer_b)
 
 
+def test_accumulate_building_windows_full_pitch_fill_is_one_even_band(
+    window_test_building, facing_wall_for_windows, window_config, near_view_and_proj
+):
+    """Touching windows must neither overlap (bright joints) nor leave dark gaps."""
+    # Arrange — every window lit, one color, one brightness
+    style = window_config.styles["commercial"]
+    style.pitch_fill = _fixed(1.0)
+    style.lit_fraction = 1.0
+    style.color_temp_k = KelvinRange(4000.0, 4000.0)
+    style.brightness = _fixed(0.5)
+    table = _get_table(window_test_building, window_config)
+    view_matrix, proj_matrix = near_view_and_proj
+    window_buffer = np.zeros((1080, 1920, 3), dtype=np.float32)
+
+    # Act
+    _accumulate_building_windows(
+        table, 0, [facing_wall_for_windows], 100.0,
+        view_matrix, proj_matrix, 1920, 1080, window_buffer, 1.0,
+    )
+
+    # Assert — every pixel column between the band's two ends is equally bright
+    columns = window_buffer[:, :, 0].max(axis=0)
+    band = columns[np.flatnonzero(columns)][1:-1]
+    window = get_lit_windows(window_test_building, window_config)[0]
+    assert len(band) > 100
+    np.testing.assert_allclose(band, window.linear_color[0] * window.brightness, rtol=1e-5)
+
+
+@pytest.fixture
+def band_config(window_config) -> WindowConfig:
+    """Every window lit at brightness 1, 4 m pitch filled edge to edge, no margins."""
+    style = window_config.styles["commercial"]
+    style.pitch_fill = _fixed(1.0)
+    style.pitch_m = _fixed(4.0)
+    style.side_margin_m = _fixed(0.0)
+    style.lit_fraction = 1.0
+    style.brightness = _fixed(1.0)
+    style.color_temp_k = KelvinRange(4000.0, 4000.0)
+    return window_config
+
+
+def _render_wall_windows(
+    window_config: WindowConfig, camera_position: tuple, size: tuple
+) -> tuple[np.ndarray, float]:
+    """Window light of a 60 m south wall on a 30 m building, and the light it should add.
+
+    Args:
+        window_config: Window config.
+        camera_position: (x, y, z) in meters; the camera looks at the wall's middle.
+        size: (width, height) of the frame in pixels.
+
+    Returns:
+        tuple[np.ndarray, float]: (H, W) red channel over the window color's red, and
+        the lit windows' total projected area times brightness.
+    """
+    width, height = size
+    building = _make_building(np.array([[0.0, 0.0], [60.0, 0.0], [60.0, 20.0], [0.0, 20.0]]), 30.0)
+    wall = get_all_walls(building)[0]
+    target = np.array([30.0, 0.0, 15.0])
+    camera = create_camera(
+        position=np.array(camera_position), target=target, fov_deg=60.0,
+        aspect_ratio=width / height, near=1.0, far=20000.0,
+    )
+    view_matrix, proj_matrix = camera.get_view_matrix(), camera.get_projection_matrix()
+    table = _get_table(building, window_config)
+    buffer = np.zeros((height, width, 3), dtype=np.float32)
+    distance = float(np.linalg.norm(target - camera_position))
+    _accumulate_building_windows(
+        table, 0, [wall], distance, view_matrix, proj_matrix, width, height, buffer, 1.0
+    )
+    windows = [w for w in get_lit_windows(building, window_config) if w.corners[0][1] < 0.0]
+    area = sum(
+        _get_quad_area_px(_project_window(w.corners, view_matrix, proj_matrix, width, height))
+        for w in windows
+    )
+    return buffer[:, :, 0] / windows[0].linear_color[0], area * windows[0].brightness
+
+
+@pytest.mark.parametrize(
+    "camera_position",
+    [
+        (30.0 + 245.0, -245.0, 215.0),
+        (30.0 + 245.0, -141.0, 298.0),
+        (30.0, -1871.0, 345.0),
+        (30.0, -2200.0, 15.0),
+        (30.0, -9000.0, 15.0),
+    ],
+    ids=["45_side_30_up", "60_side_45_up", "10_up_1900m", "past_2km", "subpixel_9km"],
+)
+def test_accumulate_building_windows_band_light_equals_projected_area(
+    band_config, camera_position
+):
+    """Any angle or distance: right total light, and no pixel brighter than a window."""
+    # Act
+    light, expected = _render_wall_windows(band_config, camera_position, (1920, 1080))
+
+    # Assert
+    assert light.sum() == pytest.approx(expected, rel=1e-3)
+    assert light.max() <= 1.0 + 1e-4
+
+
+def test_accumulate_building_windows_band_stays_unbroken_past_the_distance_cutoff(band_config):
+    """Far windows become points on other buildings; a band drawn that way is dots."""
+    # Act
+    light, _ = _render_wall_windows(band_config, (30.0, -2200.0, 15.0), (3840, 2160))
+
+    # Assert — no dark column between the band's ends, and all as bright as each other
+    columns = light.max(axis=0)
+    lit = np.flatnonzero(columns)
+    band = columns[lit[0] + 1:lit[-1]]
+    assert len(band) > 70
+    np.testing.assert_allclose(band, band[0], rtol=1e-3)
+
+
+def test_accumulate_building_windows_pitch_fill_below_the_width_changes_nothing(band_config):
+    """A fill too small to widen windows must not switch how they are drawn."""
+    # Arrange — 1.4 m windows on a 4 m pitch, so 0.1 asks for less than they have
+    style = band_config.styles["commercial"]
+    style.pitch_fill = _fixed(0.0)
+    off, _ = _render_wall_windows(band_config, (150.0, -300.0, 100.0), (1920, 1080))
+    style.pitch_fill = _fixed(0.1)
+
+    # Act
+    light, _ = _render_wall_windows(band_config, (150.0, -300.0, 100.0), (1920, 1080))
+
+    # Assert
+    np.testing.assert_array_equal(light, off)
+
+
+def test_accumulate_band_window_leaning_quad_covers_pixels_exactly():
+    """Slanted sides and floors: a diamond covers half of each pixel it cuts."""
+    # Arrange — a diamond around pixels (4..5, 4..5)
+    buffer = np.zeros((10, 10, 3), dtype=np.float32)
+    quad = np.array([[5.0, 6.0], [6.0, 5.0], [5.0, 4.0], [4.0, 5.0]])
+
+    # Act
+    _accumulate_band_window(buffer, quad, (1.0, 1.0, 1.0), 1.0)
+
+    # Assert
+    np.testing.assert_allclose(buffer[4:6, 4:6, 0], 0.5, atol=1e-6)
+    assert buffer[:, :, 0].sum() == pytest.approx(2.0)
+
+
+def test_accumulate_band_window_weights_edge_columns_by_coverage():
+    """Partly covered pixels are what lets a neighbor fill in the rest of them."""
+    # Arrange — covers half of column 2, all of 3, a quarter of 4
+    buffer = np.zeros((10, 10, 3), dtype=np.float32)
+    quad = np.array([[2.5, 6.0], [4.25, 6.0], [4.25, 3.0], [2.5, 3.0]])
+
+    # Act
+    _accumulate_band_window(buffer, quad, (1.0, 0.5, 0.0), 2.0)
+
+    # Assert
+    np.testing.assert_allclose(buffer[4, :, 0], [0, 0, 1.0, 2.0, 0.5, 0, 0, 0, 0, 0])
+    np.testing.assert_allclose(buffer[4, :, 1], buffer[4, :, 0] / 2)
+
+
+def test_accumulate_band_window_clips_at_the_frame_edge():
+    """The part of a window outside the frame must not wrap or pile up at the edge."""
+    # Arrange — starts left of the frame and ends inside it
+    buffer = np.zeros((10, 10, 3), dtype=np.float32)
+    quad = np.array([[-3.5, 6.0], [1.5, 6.0], [1.5, 3.0], [-3.5, 3.0]])
+
+    # Act
+    _accumulate_band_window(buffer, quad, (1.0, 1.0, 1.0), 1.0)
+
+    # Assert
+    np.testing.assert_allclose(buffer[4, :3, 0], [1.0, 0.5, 0.0])
+
+
 def test_render_buildings_does_not_add_linear_when_lit_fraction_zero(
     overhead_camera, mock_backend, building_config, window_config, unit_square_footprint
 ):
@@ -790,7 +962,7 @@ def test_accumulate_window_cell_subpixel_energy_scales_with_projected_area(
 
     # Act
     drawn = _accumulate_window_cell(
-        cell, view_matrix, proj_matrix, 1920, 1080, color, brightness, True, buffer,
+        cell, view_matrix, proj_matrix, 1920, 1080, color, brightness, True, buffer, False,
     )
 
     # Assert

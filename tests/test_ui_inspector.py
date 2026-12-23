@@ -14,7 +14,7 @@ from streets_at_night.config.schema import (
     WindowConfig,
     WindowStyle,
 )
-from streets_at_night.config.ui_meta import HIDDEN, UiMeta, ui
+from streets_at_night.config.ui_meta import HIDDEN, WINDOWS, UiMeta, ui
 from streets_at_night.gpu.ui.inspector import (
     DICT_GROUPS,
     GROUP,
@@ -188,6 +188,25 @@ def test_draw_inspector_range_edit_writes_float_range_and_returns_work(
     assert style.width_m == FloatRange(1.0, 2.0)
     assert type(style.width_m) is FloatRange
     assert works == [width_meta.work]
+
+
+@mock.patch("streets_at_night.gpu.ui.inspector.draw_widget", autospec=True)
+def test_draw_inspector_pitch_fill_is_a_range_row_next_to_the_width(
+    mock_widget, imgui_frame, style
+):
+    """The two widths are tuned together, so they sit together in the panel."""
+    # Arrange
+    fill_meta = _get_meta(WindowStyle, "pitch_fill")
+    mock_widget.side_effect = _build_widget_editing(fill_meta, (0.9, 1.0))
+
+    # Act
+    works = draw_inspector(style, "style")
+
+    # Assert
+    rows = [(c.args[0], c.args[1]) for c in mock_widget.call_args_list]
+    assert rows[rows.index(("range", "Window width")) + 1] == ("range", "Pitch fill")
+    assert style.pitch_fill == FloatRange(0.9, 1.0)
+    assert works == [WINDOWS]
 
 
 @mock.patch("streets_at_night.gpu.ui.inspector.draw_widget", autospec=True)

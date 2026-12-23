@@ -22,8 +22,9 @@ crossfade tail. Requires `[heat_haze] enabled = true`.
   speed (Taylor hypothesis). Three layers at different eddy sizes by default.
 - **Depth scaling**: displacement grows with ground distance,
   `(clip(depth) / max_distance_m)^distance_exponent`. The depth map is rebuilt
-  from the config camera at the output size. The sky gets
-  `sky_distance_factor`.
+  from the config camera at the output size, against the terrain when
+  `[terrain]` is on (`rendering/terrain_raycast.py`) and flat ground when it is
+  off. The sky gets `sky_distance_factor`.
 - **Warp**: `torch.nn.functional.grid_sample` bilinear on MPS, falling back to
   any torch device (`select_torch_device`). The base frame stays on the device.
 - **Looping**: screens scale with `width / 1920`; `loop_period_s()` comes from

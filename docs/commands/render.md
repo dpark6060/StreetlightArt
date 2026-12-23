@@ -22,7 +22,7 @@ The CPU pass list (in order). Light passes accumulate unclamped into a float32 l
 1. **ground**: sky/ground fill and tiled zone colors (commercial, residential, parks, water)
 2. **roads**: perspective-projected lines using the `[roads.export]` palette (very dark; only visible where lit)
 3. **buildings**: extruded walls and roofs (opaque) plus lit windows (additive linear)
-4. **illumination**: world-space ground light pools, raycast-sampled, with the soft knee for stacked pools
+4. **illumination**: world-space ground light pools, raycast-sampled, with the soft knee for stacked pools, plus the light walls and roofs catch (`[buildings] reflectance`)
 5. **lights**: bright cores and glow halos around each light
 6. **atmosphere**: horizon glow and the depth-based airlight veil
 7. **compositor**: stars, vignette, exposure, ACES tone map, sRGB encode
@@ -64,7 +64,7 @@ Presets also control internal resolutions for the illumination buffer and the gr
 ## Cache behavior
 
 - **OSM data** — downloaded once, persisted as `.gpkg` files. See [`verify`](verify.md).
-- **Built scene** — the placed scene (roads, zones, buildings, lights) is cached under the cache dir. The key hashes the seed, region, bounds, origin, `[lights]`, `[zones]`, `[buildings]`, and the OSM files, so it rebuilds on its own when any of them change. `--no-scene-cache` forces a rebuild.
+- **Built scene** — the placed scene (roads, zones, buildings, lights) is cached under the cache dir. The key hashes the seed, region, bounds, origin, `[lights]`, `[zones]`, `[buildings]` (except `reflectance`), and the OSM files, so it rebuilds on its own when any of them change. `--no-scene-cache` forces a rebuild.
 - **Ground tiles** — generated from `[zones]` config and persisted under `cache/ground_tiles_<hash>/`. Tiles regenerate when zone colors change.
 - **Flat map** — not used by `render` (only by `preview` and `animate`).
 

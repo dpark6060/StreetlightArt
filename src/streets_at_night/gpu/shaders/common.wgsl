@@ -10,3 +10,9 @@ struct Frame {
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+
+// Is a clip depth farther than the scene surface at its pixel? The tune scene's
+// depth runs from 0 at the near plane to 1 at the far plane.
+fn is_behind(depth: f32, scene_depth: f32) -> bool {
+    return depth > scene_depth;
+}

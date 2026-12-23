@@ -52,6 +52,7 @@ def render_illumination(
     backend: RenderBackend,
     illumination_resolution_multiplier: float = 1.0,
     gbuffer: t.Optional[GroundHit] = None,
+    covered: t.Optional[np.ndarray] = None,
 ) -> t.Dict[str, t.Any]:
     """Render ground-plane illumination from light sources via world-space map.
 
@@ -79,6 +80,9 @@ def render_illumination(
         gbuffer (GroundHit | None): Precomputed ground raycast for this camera and
             size. When None, it is computed here. The pipeline shares one G-buffer
             between this pass and the ground export pass to avoid raycasting twice.
+        covered (np.ndarray | None): (H, W) True where a building hides the ground,
+            so its pools don't show there. None lights the ground everywhere, also
+            through buildings.
 
     Returns:
         dict[str, Any]: Stats dict, empty when skipped. Otherwise contains
@@ -124,6 +128,8 @@ def render_illumination(
     illum_img = _sample_illumination_map(
         illum_map, gbuffer.hit_x, gbuffer.hit_y, gbuffer.ground_mask, min_x, max_y, res
     )
+    if covered is not None:
+        illum_img[covered] = 0.0
 
     backend.add_linear(illum_img)
 
@@ -378,9 +384,9 @@ def _apply_soft_knee(illum_map: np.ndarray, knee_start: float, knee_max: float) 
 
     Mutates ``illum_map`` in place (and returns it) to avoid allocating
     several full-map temporaries — on a budget-capped ~3 GB map the old
-    out-of-place form churned ~10 GB transient. The only caller rebinds the
-    result and never reuses the input, so in-place is safe. Behavior is
-    bit-identical to the out-of-place form for float32 inputs.
+    out-of-place form churned ~10 GB transient. Callers must use the result
+    and not the input afterwards. Behavior is bit-identical to the
+    out-of-place form for float32 inputs.
 
     Args:
         illum_map (np.ndarray): (H, W, 3) float32 linear illumination map.

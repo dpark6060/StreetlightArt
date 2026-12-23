@@ -6,6 +6,7 @@ from unittest import mock
 
 from streets_at_night.gpu.studio_menus import WINDOWS_MENU, get_studio_entries
 from streets_at_night.gpu.studio_spec import build_sections
+from streets_at_night.gpu.ui.history import EditHistory
 from streets_at_night.gpu.ui.inspector import DICT_GROUPS, GROUP, NO_META, get_inspector_rows
 from streets_at_night.gpu.ui.popouts import build_menu_tree
 
@@ -90,7 +91,7 @@ def test_get_studio_entries_windows_under_buildings(default_scene_config):
         "All buildings", "Residential", "Residential highrise", "Commercial",
         "Commercial highrise",
     ]
-    assert [e.label for e in buildings.entries] == ["Walls and roofs"]
+    assert [e.label for e in buildings.entries] == ["Walls and roofs", "Surface"]
 
 
 def test_get_studio_entries_no_buildings_means_no_buildings_menu(default_scene_config):
@@ -158,6 +159,52 @@ def test_section_panel_revert_restores_values_from_saved_config(default_scene_co
     saved_beam = saved.lights.streetlights.highway[1].profile.beam_angle_deg
     assert pool.profile.beam_angle_deg == saved_beam
     assert len(works) == 1
+
+
+@mock.patch("streets_at_night.gpu.studio_menus.draw_field", autospec=True, return_value=True)
+def test_surface_panel_is_one_reflectance_slider_that_only_rerenders(
+    mock_draw_field, default_scene_config
+):
+    """Dragging it must not re-place lights or rebuild geometry."""
+    # Arrange
+    entry = next(
+        e for e in get_studio_entries(default_scene_config) if e.path == ("Buildings", "Surface")
+    )
+
+    # Act
+    works = entry.draw(default_scene_config)
+
+    # Assert
+    field = mock_draw_field.call_args.args[1]
+    assert works == ["render"]
+    assert (field.attr, field.label, field.control) == ("reflectance", "Reflectance", "slider")
+    assert (field.lo, field.hi) == (0, 1)
+
+
+def test_surface_panel_undo_and_revert_restore_reflectance(default_scene_config):
+    """One drag is one undo step, and Revert goes back to the value on opening."""
+    # Arrange
+    saved = copy.deepcopy(default_scene_config)
+    history = EditHistory(default_scene_config, 10)
+
+    # Act
+    for value in (0.6, 0.9):
+        default_scene_config.buildings.reflectance = value
+        history.record(["render"], editing=True)
+    history.record([], editing=False)
+    undo_works = history.undo()
+    undone = default_scene_config.buildings.reflectance
+    default_scene_config.buildings.reflectance = 0.9
+    # Studio lists its panels anew every frame, so after an undo too.
+    entry = next(
+        e for e in get_studio_entries(default_scene_config) if e.path == ("Buildings", "Surface")
+    )
+    revert_works = entry.revert(default_scene_config, saved)
+
+    # Assert
+    assert undone == saved.buildings.reflectance
+    assert default_scene_config.buildings.reflectance == saved.buildings.reflectance
+    assert undo_works == revert_works == ["render"]
 
 
 def test_every_panel_reverts_against_unchanged_copy(default_scene_config):

@@ -61,11 +61,12 @@ def place_cars(
     all_lights: t.List[LightSource] = []
     all_pairs: t.List[CarLightPair] = []
 
-    for segment in road_segments:
+    for road_index, segment in enumerate(road_segments):
         pairs = _place_cars_on_segment(
             segment, config.cars, rng, headlight_pool, taillight_pool
         )
         for pair in pairs:
+            pair.road = road_index
             all_lights.extend(pair.get_lights())
         all_pairs.extend(pairs)
 

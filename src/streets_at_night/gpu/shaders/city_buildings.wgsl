@@ -9,7 +9,7 @@
 
 struct Wall {
     color_len: vec4<f32>,   // rgb = shaded linear wall color, w = wall length (m)
-    info: vec4<f32>,        // x = building index (u32 bits), y = edge index
+    info: vec4<f32>,        // x = building index (u32 bits), y = edge index, z = angle it faces (rad)
     centroid: vec4<f32>,    // xy = building centroid, z = base height (m)
 };
 
@@ -288,8 +288,9 @@ fn fs_wall(in: WallOut) -> SurfaceTargets {
     let bld = window_buildings[bitcast<u32>(wall.info.x)];
     let distance = length(frame.camera.xyz - wall.centroid.xyz);
     var out: SurfaceTargets;
-    // Albedo alpha 0: not ground, so pools don't light it.
-    out.albedo = vec4<f32>(wall.color_len.rgb, 0.0);
+    // Albedo alpha: the angle the wall faces while buildings catch pools, else 0, never lit.
+    out.albedo = vec4<f32>(
+        wall.color_len.rgb, select(0.0, WALL_SURFACE + wall.info.z, frame.grade2.y > 0.0));
     // Alpha carries the glow radius to the blur passes. Windows are laid out
     // by height above the building's base.
     out.window = vec4<f32>(
@@ -324,7 +325,7 @@ fn vs_roof(
 @fragment
 fn fs_roof(in: RoofOut) -> SurfaceTargets {
     var out: SurfaceTargets;
-    out.albedo = vec4<f32>(in.color, 0.0);  // not ground
+    out.albedo = vec4<f32>(in.color, select(0.0, ROOF_SURFACE, frame.grade2.y > 0.0));
     out.window = vec4<f32>(0.0);
     return out;
 }

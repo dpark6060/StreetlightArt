@@ -82,6 +82,31 @@ def test_write_config_round_trips_airlight_fields(base_config, tmp_path):
     assert result.atmosphere.haze_enabled is False
 
 
+def test_write_config_round_trips_building_reflectance(base_config, tmp_path):
+    # Arrange
+    base_config.buildings.reflectance = 0.75
+
+    # Act
+    result = _round_trip(base_config, tmp_path)
+
+    # Assert
+    assert result.buildings.reflectance == 0.75
+
+
+def test_load_config_without_reflectance_uses_default(tmp_path):
+    """Configs written before the setting existed still load."""
+    # Arrange
+    old = tmp_path / "old.toml"
+    old.write_text('[buildings]\nwall_color = "#123456"\n')
+
+    # Act
+    config = load_config(old)
+
+    # Assert
+    assert config.buildings.wall_color == "#123456"
+    assert config.buildings.reflectance == 0.4
+
+
 def test_write_config_omits_removed_max_distance(base_config, tmp_path):
     # Act
     out = tmp_path / "no_max.toml"

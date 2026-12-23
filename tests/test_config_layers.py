@@ -157,6 +157,36 @@ def test_split_for_save_override_of_default_restores_default_in_look():
     assert look["grade"]["exposure"] == 0.0
 
 
+def test_split_for_save_override_the_look_lacks_stays_out_of_the_look():
+    """A city's pitch_fill on the look's own style must not reach other cities."""
+    # Arrange — "tower" isn't a default style, so nothing says what to restore
+    full = {"windows": {"styles": {"tower": {"lit_fraction": 0.4, "pitch_fill": [0.9, 1.0]}}}}
+    place_raw = {"windows": {"styles": {"tower": {"pitch_fill": [0.9, 1.0]}}}}
+    look_raw = {"windows": {"styles": {"tower": {"lit_fraction": 0.2}}}}
+
+    # Act
+    place, look = split_for_save(full, place_raw, look_raw)
+
+    # Assert
+    assert place["windows"]["styles"]["tower"] == {"pitch_fill": [0.9, 1.0]}
+    assert look["windows"]["styles"]["tower"] == {"lit_fraction": 0.4}
+
+
+def test_split_for_save_style_only_the_place_has_stays_whole_in_the_place():
+    """A leftover half style in the look would stop every other city from loading."""
+    # Arrange — pitch_fill was filled in by the loader, not written by the user
+    tower = {"base": "commercial", "lit_fraction": 0.4, "pitch_fill": [0.0, 0.0]}
+    full = {"windows": {"glow_m": 0.6, "styles": {"tower": tower}}}
+    place_raw = {"windows": {"styles": {"tower": {"base": "commercial", "lit_fraction": 0.4}}}}
+
+    # Act
+    place, look = split_for_save(full, place_raw, look_raw={})
+
+    # Assert
+    assert place["windows"] == {"styles": {"tower": tower}}
+    assert look["windows"] == {"glow_m": 0.6, "styles": {}}
+
+
 # ---------------------------------------------------------------------------
 # write_config with a layered config
 # ---------------------------------------------------------------------------
@@ -190,6 +220,21 @@ def test_write_config_window_style_edit_goes_to_look_file_and_reloads(layered):
     assert look["windows"]["styles"]["commercial"]["width_m"] == [1.1, 2.2]
     assert "windows" not in _read(layered)
     assert load_config(layered).windows.styles["commercial"].width_m == FloatRange(1.1, 2.2)
+
+
+def test_write_config_pitch_fill_round_trips_through_the_look_file(layered):
+    """A band set in Studio is shared look and must survive save and reload."""
+    # Arrange
+    config = load_config(layered)
+    config.windows.styles["commercial_highrise"].pitch_fill = FloatRange(0.85, 1.0)
+
+    # Act
+    write_config(config, layered)
+
+    # Assert
+    look = _read(layered.parent / "looks" / "night.toml")
+    assert look["windows"]["styles"]["commercial_highrise"]["pitch_fill"] == [0.85, 1.0]
+    assert load_config(layered) == config
 
 
 def test_write_config_camera_edit_goes_to_place_file(layered):

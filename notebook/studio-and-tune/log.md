@@ -1,5 +1,14 @@
 # Studio and Tune Log
 
+## 2026-12-22
+
+* **Creation** (uncommitted): Buildings > Surface panel with one Reflectance slider; edits only re-render. Tests: `test_studio_menus.py`.
+* **Fix** (uncommitted): Studio's orbit follows the terrain (`OrbitCamera.set_terrain`): pivot on the ground, pans follow it, eye kept above it. 3,000 random pans, orbits and zooms: San Bernardino's eye was underground after 1,187 of them before and 0 now, Rochester's 1,338 and 0. Flat scenes and `tune` are unchanged. Tests: `test_orbit_camera.py`, `test_studio_app.py`.
+* **Fix** (uncommitted): Two review findings in the terrain orbit. A low opening camera no longer turns the near-plane clearance off for the session (San Bernardino raised 6 m, 3,000 random moves: 288 ended closer than near before, 0 now), and turning terrain off no longer drops an eye a hill was holding up (1,500 random states: 193 would jump over 1 m, up to 414 m, without the fix; none do now).
+* **Investigation**: `tune` crashes on its first frame; see [future work](future-work.md).
+* **Creation** (uncommitted): Studio keyboard shortcuts for the File and Edit items: Cmd+S Save, Cmd+Shift+S Save As, Cmd+E Export, Cmd+Z Undo, shown beside each item. New `gpu/ui/shortcuts.py` (`Shortcut`, `MenuAction`, `draw_action_menu`, `get_shortcut_actions`); `StudioApp` builds its File and Edit items as `MenuAction`s each frame, so the keys share the item's enabled state. Tests: `test_ui_shortcuts.py`, `test_studio_app.py` (real headless ImGui frames).
+* **Creation** (uncommitted): View > Match export brightness (off by default, session only): the live view takes the light level of an export at the `--quality` size. `StudioApp` passes the export width to `CityView.draw` as `reference_width`. The status bar shows "export brightness" while it is on.
+
 ## 2026-11-29
 
 * **Creation** (uncommitted): Ground > Terrain panel (inspector over `[terrain]`); terrain edits rebuild geometry in the background with `scene_loader.load_terrain` (cached after the first download). `run_studio` takes the cache dir.

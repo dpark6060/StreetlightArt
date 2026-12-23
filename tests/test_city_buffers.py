@@ -26,6 +26,7 @@ from streets_at_night.gpu.city_frame import (
     get_nearest_building_m,
     pack_city_frame,
 )
+from streets_at_night.gpu.deck_buffers import DECK_FLOATS
 from streets_at_night.models.building import Building
 from streets_at_night.models.road_segment import RoadSegment
 from streets_at_night.models.road_types import RoadType
@@ -116,6 +117,42 @@ def test_build_city_geometry_one_road_segment_per_edge_with_half_width(scene, co
     assert roads.shape == (2, ROAD_SEGMENT_FLOATS)
     np.testing.assert_allclose(roads[:, 0:4], [[-50, -20, 50, -20], [50, -20, 50, 30]])
     np.testing.assert_allclose(roads[:, 4], 4.0)
+
+
+def test_build_city_geometry_terrain_on_lifts_the_bridge_off_the_ground(
+    scene, config, valley_bridge, valley_terrain
+):
+    """The bridge becomes deck triangles, and the valley floor has no road on it."""
+    # Arrange
+    config.terrain.enabled = True
+    scene.road_segments = valley_bridge
+
+    # Act
+    geometry = build_city_geometry(scene, config, valley_terrain)
+
+    # Assert
+    assert list(geometry.decks.profiles) == [0]
+    assert geometry.deck_triangles.shape[1] == DECK_FLOATS
+    assert len(geometry.deck_triangles) > 0
+    assert not np.any((geometry.roads[:, 0] < 0.0) & (geometry.roads[:, 2] > 0.0))
+
+
+def test_build_city_geometry_terrain_off_paints_bridges_like_any_road(
+    scene, config, valley_bridge, flat
+):
+    """With terrain off nothing changes: every edge is painted and there are no decks."""
+    # Arrange
+    config.terrain.enabled = False
+    scene.road_segments = valley_bridge
+
+    # Act
+    geometry = build_city_geometry(scene, config, flat)
+
+    # Assert
+    assert geometry.decks.profiles == {}
+    assert len(geometry.deck_triangles) == 0
+    np.testing.assert_allclose(geometry.roads[:, [0, 2]],
+                               [[-1000, -100], [-100, 100], [100, 1000]])
 
 
 def test_build_road_grid_lists_segment_in_every_cell_it_reaches():
@@ -250,6 +287,26 @@ def test_pack_city_frame_carries_glow_fade_range(config, camera):
 
     # Assert: win vec4 = (extinction, max distance, fade lo, fade hi), before dist
     assert (values[-6], values[-5]) == (3.0, 9.0)
+
+
+def test_pack_city_frame_reference_width_keeps_horizon_band_share_of_frame(config, camera):
+    """The band is set in pixels; matched to a frame 4x as wide it is a quarter as
+    many pixels here, the same share of the frame's height."""
+    # Arrange
+    config.atmosphere.horizon_glow_width_px = 120
+
+    # Act
+    plain = np.frombuffer(pack_city_frame(camera, 640, 360, config, True, False, 500.0),
+                          dtype=np.float32)
+    matched = np.frombuffer(
+        pack_city_frame(camera, 640, 360, config, True, False, 500.0, reference_width=2560),
+        dtype=np.float32,
+    )
+
+    # Assert: atmos vec4 = (extinction, haze on, horizon half width, peak), 4 vec4s from the end
+    assert plain[-14] == 60.0
+    assert matched[-14] == 15.0
+    np.testing.assert_array_equal(np.delete(matched, -14), np.delete(plain, -14))
 
 
 def test_build_stars_above_horizon_and_reproducible(config, camera):

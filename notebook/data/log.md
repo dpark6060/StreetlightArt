@@ -1,5 +1,10 @@
 # Data Log
 
+## 2026-12-22
+
+* **Fix** (uncommitted): A failed bridge download (timeout, server error, offline) no longer crashes the load or waits 60 s, and osmnx's settings are put back after the query. Every OSM gpkg is now written in a temporary folder and moved into place, so an interrupted write leaves no broken file.
+* **Creation** (uncommitted): `osm_loader.load_bridges` and `data/bridge_spans.py`: OSM `bridge`/`layer` as spans on each `RoadSegment`, read from the saved osmnx responses with no download and no change to the roads files. San Bernardino has 888 spans on 734 roads, Rochester 628 on 553. Scene cache v9. Tests: `test_bridge_spans.py`, `test_osm_loader.py`, `test_scene_loader.py`.
+
 ## 2026-11-29
 
 * **Creation** (uncommitted): `data/elevation_loader.py` (Terrarium elevation tiles from AWS Open Data, cached per place under `<cache>/terrain/`, resampled to an ENU grid and cached as `.npy`), `models/terrain.py` (`Terrain`), `scene_loader.load_terrain`, `CoordinateTransformer.enu_to_wgs84_batch`.
