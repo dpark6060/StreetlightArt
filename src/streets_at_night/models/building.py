@@ -30,6 +30,9 @@ class Building:
         centroid: (2,) ENU mean of the footprint vertices, precomputed once
             so the render's per-frame distance culling doesn't recompute it.
             Excluded from equality/repr (numpy array; derived data).
+        mesh: (T, 3, 3) triangles of the real shape, or None for a box: ENU x
+            and y, z above the building's base, facing outward. Only the GPU
+            city renderer draws it (see placement.skyline).
     """
 
     footprint: np.ndarray
@@ -38,6 +41,7 @@ class Building:
     window_seed: int
     zone_class: str
     centroid: np.ndarray = field(init=False, compare=False, repr=False)
+    mesh: np.ndarray | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Check the zone class and precompute the footprint centroid.

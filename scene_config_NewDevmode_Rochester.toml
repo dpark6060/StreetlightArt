@@ -1,6 +1,6 @@
 seed = 42
 region_name = "rochester"
-look = "looks/night.toml"
+look = "looks/night_v2.toml"
 
 [camera]
 lat = 43.07162938393354
@@ -18,6 +18,15 @@ north = 43.33
 south = 42.9
 east = -77.3
 west = -77.8
+
+[terrain]
+enabled = false
+vertical_exaggeration = 1.0
+
+[skyline]
+enabled = true
+radius_km = 3.0
+lidar = true
 
 [devmode]
 render_width = 896

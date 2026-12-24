@@ -15,11 +15,11 @@ from streets_at_night.rendering.heat_haze import (
     TorchWarper,
     build_distance_scale,
     compute_depth_map,
-    kolmogorov_screen_fft,
     load_depth_map,
     save_depth_map,
     select_torch_device,
 )
+from streets_at_night.rendering.phase_screen import kolmogorov_screen_fft
 
 
 # ---------------------------------------------------------------------------
@@ -561,3 +561,14 @@ def test_heathaze_loop_period_s_is_resolution_invariant(two_layer_config):
     # Assert — the loop period does not drift with output resolution, so a
     # --seamless recording of period*fps frames loops cleanly at any width
     assert period_1080 == pytest.approx(period_2160)
+
+
+def test_build_distance_scale_start_distance_keeps_near_things_still():
+    # Arrange
+    depth = np.array([[0.0, 2000.0, 6000.0, 10000.0]], dtype=np.float32)
+
+    # Act
+    scale = build_distance_scale(depth, 10000.0, 1.0, start_distance_m=2000.0)
+
+    # Assert
+    np.testing.assert_allclose(scale[0], [0.0, 0.0, 0.5, 1.0])

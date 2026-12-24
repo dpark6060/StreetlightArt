@@ -14,6 +14,7 @@ from streets_at_night.data.elevation_loader import (
     get_world_pixels,
     get_zoom,
     load_elevation_grid,
+    repair,
     sample_bilinear,
 )
 
@@ -94,6 +95,69 @@ def test_sample_bilinear_interpolates_between_pixel_centers():
 
     # Assert
     np.testing.assert_allclose(samples, [0.0, 15.0, 30.0])
+
+
+def test_repair_fills_stray_pixels_and_keeps_the_sea_floor():
+    # Arrange: land at 12 m with a single hole and a clump of four, beside a sea floor
+    # falling evenly to 300 m deep
+    heights = np.full((40, 60), 12.0, dtype=np.float32)
+    heights[:, 30:] = -10.0 * np.arange(30)
+    broken = heights.copy()
+    broken[5, 5] = -8809.0
+    broken[20:22, 10:12] = -911.0
+
+    # Act
+    filled = repair(broken, 50.0)
+
+    # Assert
+    np.testing.assert_array_equal(filled, heights)
+    assert broken[5, 5] == -8809.0
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_repair_removes_a_thin_streak_and_its_ends(sign):
+    # Arrange: a row like Seattle's, on nearly flat ground
+    ground = 300.0 + np.tile(np.arange(40, dtype=np.float32), (30, 1))
+    broken = ground.copy()
+    broken[12, 10:19] += sign * np.array([20, 220, 400, 300, 240, 370, 5, 330, 75])
+
+    # Act
+    filled = repair(broken, 50.0)
+
+    # Assert
+    np.testing.assert_allclose(filled, ground, atol=6.0)
+
+
+def test_repair_leaves_steep_mountains_alone():
+    """A sharp ridge with 45 degree sides, and a canyon as steep beside it."""
+    # Arrange
+    across = np.abs(np.arange(60) - 30.0)
+    slope = np.where(across < 15, 15 - across, 0.0) - np.where(across > 25, across - 25, 0.0)
+    ground = np.tile(1500.0 + 50.0 * slope, (40, 1)).astype(np.float32)
+
+    # Act & Assert
+    np.testing.assert_array_equal(repair(ground, 50.0), ground)
+
+
+def test_load_elevation_grid_says_what_it_repaired(mock_urlopen, grid, tmp_path, caplog):
+    # Arrange: tiles with a wall of bad ground too wide to repair, and stray holes
+    xs, ys, transformer = grid
+    heights = np.full((256, 256), 100.0)
+    heights[:, ::40] = -9000.0
+    heights[100:200, 100:200] = 5000.0
+    value = heights + 32768.0
+    rgb = np.stack([value // 256, value % 256, np.zeros_like(value)], axis=2).astype(np.uint8)
+    out = io.BytesIO()
+    Image.fromarray(rgb).save(out, format="PNG")
+    mock_urlopen.return_value.__enter__.return_value.read.return_value = out.getvalue()
+    wide = np.linspace(-20000.0, 20000.0, 401)
+
+    # Act
+    load_elevation_grid(wide, wide, transformer, tmp_path)
+
+    # Assert
+    assert "repaired" in caplog.text
+    assert "still look wrong" in caplog.text
 
 
 def test_load_elevation_grid_returns_tile_heights_on_the_grid(mock_urlopen, grid, tmp_path):

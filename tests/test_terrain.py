@@ -80,6 +80,29 @@ def test_max_slope_is_the_steepest_triangle(cell):
     assert slope == pytest.approx(np.hypot(4.0, 5.0))
 
 
+def test_get_slopes_around_sees_only_what_is_near():
+    # Arrange: flat 10 m cells with one 10 m high point at (50, 50)
+    heights = np.zeros((11, 11), dtype=np.float32)
+    heights[5, 5] = 10.0
+    ground = Terrain((0.0, 0.0), 10.0, heights)
+    points = np.array([[52.0, 52.0], [75.0, 52.0], [52.0, 25.0], [95.0, 95.0], [-900.0, 0.0]])
+
+    # Act
+    near, wide = ground.get_slopes_around(points, 5.0), ground.get_slopes_around(points, 20.0)
+
+    # Assert: the point's cells reach from 40 to 60
+    np.testing.assert_allclose(near, [np.sqrt(2.0), 0.0, 0.0, 0.0, 0.0])
+    np.testing.assert_allclose(wide, [np.sqrt(2.0), np.sqrt(2.0), np.sqrt(2.0), 0.0, 0.0])
+
+
+def test_get_slopes_around_a_radius_past_the_grid_is_the_steepest_slope(cell):
+    # Act
+    slopes = cell.get_slopes_around(np.array([[5.0, 5.0], [900.0, 0.0]]), 1000.0)
+
+    # Assert
+    np.testing.assert_allclose(slopes, cell.max_slope)
+
+
 def test_max_height_is_highest_grid_point(cell):
     # Act & Assert
     assert cell.max_height == 60.0

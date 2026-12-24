@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from streets_at_night.config.schema import CarConfig, ColorPoolConfig
-from streets_at_night.models.car import CarLightPair
+from streets_at_night.models.car import CarLightPair, get_facing
 from streets_at_night.models.illumination import DirectionalConeIllumination
 from streets_at_night.models.light_source import LightSource
 
@@ -51,16 +51,6 @@ def car_config() -> CarConfig:
         headlight_brightness_max=0.9,
         taillight_brightness_min=0.3,
         taillight_brightness_max=0.5,
-        density_highway_min=25.0,
-        density_highway_max=50.0,
-        density_major_min=40.0,
-        density_major_max=80.0,
-        density_collector_min=80.0,
-        density_collector_max=150.0,
-        density_residential_min=150.0,
-        density_residential_max=400.0,
-        density_service_min=300.0,
-        density_service_max=800.0,
         headlight_glow_radius=8.0,
         headlight_illumination_intensity=0.6,
         headlight_illumination_falloff=1.5,
@@ -212,7 +202,7 @@ def test_resolve_facing_toward_camera_sets_bright_glow(car_pair):
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert — the two point lights (headlights) have large glow radius
@@ -224,7 +214,7 @@ def test_resolve_facing_toward_camera_sets_brightness_range(car_pair, car_config
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert — headlight brightness within config range
@@ -245,7 +235,7 @@ def test_resolve_facing_away_from_camera_sets_dim_glow(car_pair):
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert — the two point lights (taillights) have small glow radius
@@ -257,7 +247,7 @@ def test_resolve_facing_away_from_camera_sets_brightness_range(car_pair, car_con
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert — the two point lights get taillight brightness (the cone carrier
@@ -278,7 +268,7 @@ def test_resolve_facing_away_keeps_headlight_cone(car_pair, car_config):
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     cone = car_pair.get_lights()[2]
 
     # Assert — carrier still holds a forward cone with headlight color
@@ -291,7 +281,7 @@ def test_resolve_facing_toward_camera_clears_point_light_pools(car_pair):
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert — the cone carrier owns the ground pool now, not the point lights
@@ -309,7 +299,7 @@ def test_resolve_facing_headlights_both_same_color(car_pair):
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert
@@ -321,7 +311,7 @@ def test_resolve_facing_taillights_both_same_color(car_pair):
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    car_pair.resolve_facing(camera_forward)
+    car_pair.resolve_facing(-1e6 * camera_forward)
     lights = car_pair.get_lights()
 
     # Assert
@@ -368,16 +358,6 @@ def test_headlight_color_comes_from_config():
         headlight_brightness_max=0.9,
         taillight_brightness_min=0.3,
         taillight_brightness_max=0.5,
-        density_highway_min=25.0,
-        density_highway_max=50.0,
-        density_major_min=40.0,
-        density_major_max=80.0,
-        density_collector_min=80.0,
-        density_collector_max=150.0,
-        density_residential_min=150.0,
-        density_residential_max=400.0,
-        density_service_min=300.0,
-        density_service_max=800.0,
         headlight_glow_radius=8.0,
         headlight_illumination_intensity=0.6,
         headlight_illumination_falloff=1.5,
@@ -398,7 +378,7 @@ def test_headlight_color_comes_from_config():
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — headlight color matches the only color in the pool
@@ -421,16 +401,6 @@ def test_taillight_color_comes_from_config():
         headlight_brightness_max=0.9,
         taillight_brightness_min=0.3,
         taillight_brightness_max=0.5,
-        density_highway_min=25.0,
-        density_highway_max=50.0,
-        density_major_min=40.0,
-        density_major_max=80.0,
-        density_collector_min=80.0,
-        density_collector_max=150.0,
-        density_residential_min=150.0,
-        density_residential_max=400.0,
-        density_service_min=300.0,
-        density_service_max=800.0,
         headlight_glow_radius=8.0,
         headlight_illumination_intensity=0.6,
         headlight_illumination_falloff=1.5,
@@ -451,7 +421,7 @@ def test_taillight_color_comes_from_config():
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — taillight color matches the only color in the pool
@@ -474,16 +444,6 @@ def test_separation_respects_config_range():
         headlight_brightness_max=0.9,
         taillight_brightness_min=0.3,
         taillight_brightness_max=0.5,
-        density_highway_min=25.0,
-        density_highway_max=50.0,
-        density_major_min=40.0,
-        density_major_max=80.0,
-        density_collector_min=80.0,
-        density_collector_max=150.0,
-        density_residential_min=150.0,
-        density_residential_max=400.0,
-        density_service_min=300.0,
-        density_service_max=800.0,
         headlight_glow_radius=8.0,
         headlight_illumination_intensity=0.6,
         headlight_illumination_falloff=1.5,
@@ -543,16 +503,6 @@ def _make_config_with_light_overrides(
         headlight_brightness_max=headlight_brightness_max,
         taillight_brightness_min=taillight_brightness_min,
         taillight_brightness_max=taillight_brightness_max,
-        density_highway_min=25.0,
-        density_highway_max=50.0,
-        density_major_min=40.0,
-        density_major_max=80.0,
-        density_collector_min=80.0,
-        density_collector_max=150.0,
-        density_residential_min=150.0,
-        density_residential_max=400.0,
-        density_service_min=300.0,
-        density_service_max=800.0,
         headlight_glow_radius=headlight_glow_radius,
         headlight_illumination_intensity=headlight_illumination_intensity,
         headlight_illumination_falloff=headlight_illumination_falloff,
@@ -579,7 +529,7 @@ def test_headlight_glow_radius_comes_from_config():
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — only the two point lights carry the headlight glow
@@ -598,7 +548,7 @@ def test_headlight_beam_length_comes_from_config():
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     cone = pair.get_lights()[2]
 
     # Assert
@@ -617,7 +567,7 @@ def test_headlight_beam_angle_comes_from_config():
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     cone = pair.get_lights()[2]
 
     # Assert
@@ -636,7 +586,7 @@ def test_headlight_illumination_intensity_comes_from_config():
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     cone = pair.get_lights()[2]
 
     # Assert — the cone carrier's pool strength comes from headlight config
@@ -655,7 +605,7 @@ def test_taillight_glow_radius_comes_from_config():
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — only the two point lights carry the taillight glow
@@ -674,7 +624,7 @@ def test_taillight_illumination_radius_comes_from_config():
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — the two point lights keep their small radial taillight pools
@@ -693,7 +643,7 @@ def test_taillight_illumination_intensity_comes_from_config():
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — only the two point lights carry the taillight pool strength
@@ -720,7 +670,7 @@ def test_headlight_brightness_comes_from_config():
     camera_forward = np.array([-1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — the two point lights get headlight brightness in range
@@ -742,8 +692,41 @@ def test_taillight_brightness_comes_from_config():
     camera_forward = np.array([1.0, 0.0, 0.0])
 
     # Act
-    pair.resolve_facing(camera_forward)
+    pair.resolve_facing(-1e6 * camera_forward)
     lights = pair.get_lights()
 
     # Assert — the two point lights get taillight brightness in range
     assert all(0.35 <= light.brightness <= 0.36 for light in lights[:2])
+
+
+# ---------------------------------------------------------------------------
+# get_facing: lamps by the angle to the camera
+# ---------------------------------------------------------------------------
+
+
+def test_get_facing_switches_lamps_and_dims_side_on():
+    # Arrange: a camera at the origin; cars 100 m east of it
+    towards, away, side_on, nearly = [-1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [-0.075, 0.9972]
+    direction = np.array([towards, away, side_on, nearly])
+
+    # Act
+    shows_headlights, share = get_facing(direction, np.full((4, 2), [100.0, 0.0]), np.zeros(2))
+
+    # Assert
+    assert shows_headlights[[0, 1, 3]].tolist() == [True, False, True]
+    np.testing.assert_allclose(share, [1.0, 1.0, 0.0, 0.5], atol=1e-3)
+
+
+def test_resolve_facing_depends_on_where_the_car_is(car_config):
+    """Two eastbound cars either side of the camera show opposite lamps."""
+    # Arrange
+    rng = random.Random(0)
+    west, east = [CarLightPair(np.array([x, 0.0, 0.0]), 0.0, car_config, rng) for x in (-90, 90)]
+
+    # Act
+    for pair in (west, east):
+        pair.resolve_facing(np.array([0.0, 0.0, 50.0]))
+
+    # Assert
+    assert west.get_lights()[0].color == west.headlight_color
+    assert east.get_lights()[0].color == east.taillight_color

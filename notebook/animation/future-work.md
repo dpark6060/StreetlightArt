@@ -21,12 +21,14 @@ timestamp: 2026-10-21T00:00:00Z
   `animate_service.default_video_duration`).
 - **Sky masking.** Sky pixels get distortion, so stars shimmer. Masking them for
   stable stars is an unresolved art choice (FINDINGS.md).
-- **No GPU path.** Heat haze runs only on CPU-rendered stills; the GPU city
-  renderer has no animation (plan-06 §1).
+- **No GPU video.** Studio shimmers lights live, but `animate` still warps a
+  finished still and nothing records the GPU view.
+- **`--seamless` relies on its crossfade.** `HazeField.loop_period_s` returns
+  682.67 s for the default layers; the real period is 4096 s.
 
 ## Ideas
 
-- Moving cars (Feature 2 in `docs/animation_design.md`), never built.
+- Moving cars in recorded video. They drive live in Studio only.
 - Keep phase screens on the device to drop the per-frame host-to-device copies.
 - Check whether `aotools`, `numba` and `llvmlite` from the investigation are
   still installed (FINDINGS.md says uninstall).

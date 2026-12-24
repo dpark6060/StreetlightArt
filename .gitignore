@@ -10,3 +10,6 @@ __pycache__/
 Stages/
 # Photos carry GPS EXIF and this repo is public
 reference_photos/
+# Songs for Studio's vibes are copyrighted, except our own
+assets/music/*
+!assets/music/Night Grid.ogg

@@ -383,12 +383,13 @@ def _populate_road_lights(
 
     streetlights = place_streetlights(road_segments[:5], config.lights, streetlight_rng)
     forced_lights = _force_lights_on_dark_segments(road_segments[:5], config, streetlight_rng)
-    car_lights, car_pairs = place_cars(road_segments[:6], config.lights, car_rng)
+    car_lights, car_pairs, traffic = place_cars(road_segments[:6], config.lights, car_rng)
 
     scene.add_lights(streetlights)
     scene.add_lights(forced_lights)
     scene.add_lights(car_lights)
     scene.add_car_pairs(car_pairs)
+    scene.traffic = traffic
 
 
 def _force_lights_on_dark_segments(

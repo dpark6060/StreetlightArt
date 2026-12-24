@@ -1,4 +1,4 @@
-"""Commercial zone light placement — signs, storefronts, and parking lots."""
+"""Commercial light placement: signs, storefronts, parking lots, and wall lights."""
 
 import random
 import typing as t
@@ -8,15 +8,28 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
-from ..config.schema import LightConfig
+from ..config.schema import CommercialLightConfig, LightConfig
+from ..models.building import Building
 from ..models.color_pool import ColorPool
 from ..models.commercial import (
     create_parking_lot_light,
     create_sign_light,
     create_storefront_light,
+    create_wall_light,
 )
 from ..models.light_source import LightSource
 from ..models.zones import CommercialZone
+from .parking_placer import place_property_lights
+
+# Kinds in the commercial class that have no lit outside wall.
+_UNLIT_KINDS: t.FrozenSet[str] = frozenset({
+    "roof", "carport", "parking", "garage", "garages", "shed", "ruins", "construction",
+    "greenhouse", "storage_tank", "silo",
+})
+# How far a fixture sticks out, so its own wall doesn't hide it.
+WALL_LIGHT_OFFSET_M: float = 0.3
+# Corners and jogs smaller than this don't break a wall in two.
+_WALL_SIMPLIFY_M: float = 1.0
 
 
 @dataclass
@@ -42,7 +55,8 @@ def place_commercial_lights(
 
     For each zone, sign lights are placed at midpoints of building footprint
     edges, storefront lights are placed along each building's longest edge, and
-    parking lot lights are placed in a grid within each parking area.
+    parking lot lights are placed in a grid within each parking area, or per
+    property when ``parking_by_property`` is on.
 
     Args:
         commercial_zones (List[CommercialZone]): Zones to populate with lights.
@@ -82,7 +96,11 @@ def _place_zone_lights(
     """
     lights: t.List[LightSource] = []
     lights.extend(_place_building_lights(zone.building_footprints, config, rng, pools))
-    lights.extend(_place_parking_lights(zone.parking_areas, config, rng, pools))
+    if config.commercial.parking_by_property:
+        for property_ in zone.properties:
+            lights.extend(place_property_lights(property_, config.commercial, rng, pools.parking))
+    else:
+        lights.extend(_place_parking_lights(zone.parking_areas, config, rng, pools))
     return lights
 
 
@@ -326,7 +344,8 @@ def place_parking_grid(
     spacing is floored at 1.0m to guard against degenerate grids. Only grid
     points that fall inside the polygon are kept. Each light is placed at a
     random pole height between ``parking_height_min`` and
-    ``parking_height_max``.
+    ``parking_height_max``. A lot has one kind of lamp, so its color is picked
+    once.
 
     Args:
         polygon (Polygon): Parking area polygon in ENU metres.
@@ -346,13 +365,15 @@ def place_parking_grid(
     )
     spacing = max(spacing, 1.0)  # guard against degenerate grids
     grid_points = _compute_grid_points(polygon, spacing)
+    pool = pool if pool is not None else ColorPool(config.commercial.parking_colors.colors, rng)
+    lot_color = pool.pick()
     lights: t.List[LightSource] = []
     for x, y in grid_points:
         height = rng.uniform(
             config.commercial.parking_height_min, config.commercial.parking_height_max
         )
         position = np.array([x, y, height])
-        lights.append(create_parking_lot_light(position, config.commercial, rng, pool))
+        lights.append(create_parking_lot_light(position, config.commercial, rng, color=lot_color))
     return lights
 
 
@@ -379,3 +400,93 @@ def _compute_grid_points(
     xs_grid, ys_grid = np.meshgrid(xs, ys, indexing="ij")
     inside = shapely.contains_xy(polygon, xs_grid.ravel(), ys_grid.ravel())
     return list(zip(xs_grid.ravel()[inside].tolist(), ys_grid.ravel()[inside].tolist()))
+
+
+def place_wall_lights(
+    buildings: t.List[Building], config: CommercialLightConfig, rng: random.Random
+) -> t.List[LightSource]:
+    """Ring low commercial buildings with evenly spaced wall lights.
+
+    Args:
+        buildings (list[Building]): Every building in the scene.
+        config (CommercialLightConfig): ``wall_light_*`` settings.
+        rng (random.Random): Seeded RNG.
+
+    Returns:
+        list[LightSource]: Wall lights of all buildings that have them.
+    """
+    pool = ColorPool(config.wall_light_colors.colors, rng)
+    commercial = [b for b in buildings if b.zone_class == "commercial"]
+    footprints = [Polygon(b.footprint) for b in commercial]
+    lights: t.List[LightSource] = []
+    for building, footprint in zip(commercial, footprints):
+        qualifies = (
+            building.building_kind not in _UNLIT_KINDS
+            and building.height <= config.wall_light_max_building_height
+            and footprint.area >= config.wall_light_min_building_area
+        )
+        if qualifies and rng.random() < config.wall_light_share:
+            lights.extend(_place_building_wall_lights(building, footprint, config, rng, pool))
+    return _drop_lights_inside(lights, footprints)
+
+
+def _drop_lights_inside(
+    lights: t.List[LightSource], footprints: t.List[Polygon]
+) -> t.List[LightSource]:
+    """Drop lights that would hang inside a building: the walls attached ones share.
+
+    Args:
+        lights (list[LightSource]): Wall lights.
+        footprints (list[Polygon]): Footprints of the buildings around them.
+
+    Returns:
+        list[LightSource]: The lights standing in the open.
+    """
+    if not lights:
+        return []
+    points = shapely.points([light.position[:2] for light in lights])
+    inside = np.zeros(len(lights), dtype=bool)
+    inside[shapely.STRtree(footprints).query(points, predicate="within")[0]] = True
+    return [light for light, hidden in zip(lights, inside) if not hidden]
+
+
+def _place_building_wall_lights(
+    building: Building,
+    footprint: Polygon,
+    config: CommercialLightConfig,
+    rng: random.Random,
+    pool: ColorPool,
+) -> t.List[LightSource]:
+    """Place one building's lights: same lamp, height and spacing on every wall.
+
+    Args:
+        building (Building): The building.
+        footprint (Polygon): Its footprint.
+        config (CommercialLightConfig): ``wall_light_*`` settings.
+        rng (random.Random): Seeded RNG.
+        pool (ColorPool): Wall light colors.
+
+    Returns:
+        list[LightSource]: The building's lights, each just outside its wall.
+    """
+    color = pool.pick()
+    brightness = rng.uniform(config.wall_light_brightness_min, config.wall_light_brightness_max)
+    height = rng.uniform(config.wall_light_height_min, config.wall_light_height_max)
+    height = min(height, building.height)
+    spacing = max(rng.uniform(config.wall_light_spacing_min, config.wall_light_spacing_max), 1.0)
+
+    outline = footprint.simplify(_WALL_SIMPLIFY_M)
+    ring = np.asarray(shapely.geometry.polygon.orient(outline).exterior.coords)
+    lights: t.List[LightSource] = []
+    for start, end in zip(ring[:-1], ring[1:]):
+        wall = end - start
+        length = float(np.hypot(wall[0], wall[1]))
+        count = round(length / spacing)
+        if count == 0:
+            continue
+        # Counterclockwise ring: outside is to the right of travel.
+        outward = np.array([wall[1], -wall[0]]) / length
+        for i in range(count):
+            x, y = start + wall * (i + 0.5) / count + outward * WALL_LIGHT_OFFSET_M
+            lights.append(create_wall_light(np.array([x, y, height]), color, brightness, config))
+    return lights

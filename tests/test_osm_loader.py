@@ -14,14 +14,16 @@ import geopandas as gpd
 import pytest
 import requests
 from osmnx._errors import InsufficientResponseError, ResponseStatusCodeError
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Polygon
 
 from streets_at_night.data import osm_loader
 from streets_at_night.data.osm_loader import (
     _cache_path,
     _save_to_gpkg,
     load_bridges,
+    load_building_parts,
     load_roads,
+    load_service_roads,
 )
 
 
@@ -268,3 +270,74 @@ def test_cache_path_same_bbox_as_list_or_tuple_produces_same_path(tmp_path):
 
     # Assert
     assert path_tuple == path_list
+
+
+# ---------------------------------------------------------------------------
+# Service roads
+# ---------------------------------------------------------------------------
+
+
+def test_load_service_roads_keeps_lines_and_caches_them(tmp_path):
+    # Arrange: a driveway line and a service area mapped as a polygon
+    features = gpd.GeoDataFrame(
+        {"service": ["driveway", None], "geometry": [
+            LineString([(0, 0), (1, 1)]), Polygon([(0, 0), (1, 0), (1, 1)])]},
+        crs="EPSG:4326",
+    )
+    with mock.patch.object(
+        osm_loader.ox, "features_from_bbox", autospec=True, return_value=features
+    ) as download:
+        # Act
+        cold = load_service_roads(_BBOX, tmp_path)
+        warm = load_service_roads(_BBOX, tmp_path)
+
+    # Assert
+    download.assert_called_once()
+    assert cold["service"].tolist() == warm["service"].tolist() == ["driveway"]
+
+
+def test_load_building_parts_keeps_areas_and_caches_them(tmp_path):
+    # Arrange: a part, and a stray line tagged as one
+    features = gpd.GeoDataFrame(
+        {"building:part": ["yes", "yes"], "height": ["170", None], "min_height": ["150", None],
+         "roof:shape": ["dome", None],
+         "geometry": [Polygon([(0, 0), (1, 0), (1, 1)]), LineString([(0, 0), (1, 1)])]},
+        crs="EPSG:4326",
+    )
+    with mock.patch.object(
+        osm_loader.ox, "features_from_bbox", autospec=True, return_value=features
+    ) as download:
+        # Act
+        load_building_parts(_BBOX, tmp_path)
+        parts = load_building_parts(_BBOX, tmp_path)
+
+    # Assert
+    download.assert_called_once()
+    assert parts[["height", "min_height", "roof:shape"]].values.tolist() == [["170", "150", "dome"]]
+
+
+def test_load_building_parts_none_mapped_or_offline(tmp_path):
+    with mock.patch.object(osm_loader.ox, "features_from_bbox", autospec=True,
+                           side_effect=[requests.ConnectionError, InsufficientResponseError]):
+        # Act & Assert: a failure isn't cached, an empty answer is
+        assert load_building_parts(_BBOX, tmp_path) is None
+        assert len(load_building_parts(_BBOX, tmp_path)) == 0
+        assert len(load_building_parts(_BBOX, tmp_path)) == 0
+
+
+def test_load_service_roads_none_mapped_is_an_empty_cached_result(tmp_path):
+    with mock.patch.object(osm_loader.ox, "features_from_bbox", autospec=True,
+                           side_effect=InsufficientResponseError) as download:
+        load_service_roads(_BBOX, tmp_path)
+        lines = load_service_roads(_BBOX, tmp_path)
+
+    download.assert_called_once()
+    assert len(lines) == 0
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError, ResponseStatusCodeError])
+def test_load_service_roads_failed_download_returns_none_and_caches_nothing(tmp_path, error):
+    with mock.patch.object(osm_loader.ox, "features_from_bbox", autospec=True, side_effect=error):
+        assert load_service_roads(_BBOX, tmp_path) is None
+
+    assert list((tmp_path / "osm").iterdir()) == []

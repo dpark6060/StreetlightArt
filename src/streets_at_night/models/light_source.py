@@ -13,8 +13,8 @@ class LightTag:
     """Where a light came from, so its config can be re-applied without re-placing it.
 
     Attributes:
-        kind: "streetlight", "parking", "sign", or "storefront". Car lights
-            are untagged; they are reached through Scene.car_pairs.
+        kind: "streetlight", "parking", "sign", "storefront", or "wall". Car
+            lights are untagged; they are reached through Scene.car_pairs.
         group: Streetlight pool group: the StreetLightConfig attribute name
             (e.g. "highway", "residential").
         pool: Index into that group's pool-entry list, or -1.

@@ -34,7 +34,7 @@ def config() -> SceneConfig:
 
 
 def test_build_dynamic_section_fixture_profile_sliders_and_text(headless_manager, scroll, config):
-    # Arrange — a FixtureProfileConfig has 13 float fields, one str (side).
+    # Arrange — a FixtureProfileConfig has 15 float fields, one str (side), one bool.
     profile = config.lights.streetlights.highway[0].profile
     kind = LightKind("Streetlight: Highway (pool 0)", profile, None)
     registry = SliderRegistry()
@@ -43,9 +43,9 @@ def test_build_dynamic_section_fixture_profile_sliders_and_text(headless_manager
     height = build_dynamic_section(headless_manager, scroll.scrollable_container, 0, registry, kind)
 
     # Assert
-    assert len(registry.sliders) == 13
+    assert len(registry.sliders) == 15
     assert len(registry.text_entries) == 1
-    assert len(registry.bool_buttons) == 0
+    assert len(registry.bool_buttons) == 1
     assert height > 0
 
 

@@ -1,5 +1,6 @@
 """Place streetlights along road segments using their fixture profiles."""
 
+import collections
 import dataclasses
 import random
 import typing as t
@@ -11,6 +12,7 @@ from ..models.light_source import LightSource
 from ..models.road_segment import RoadSegment
 from ..models.road_types import RoadType
 from ..models.streetlight import FixtureProfile, StreetLight, create_fixture_pool
+from ..scene.car_roads import CarRoads, build_car_roads, get_node
 from .geometry_utils import perpendicular_2d as _perpendicular_2d
 
 
@@ -28,6 +30,11 @@ _RIGHT_SIDE = -1
 _DEDUPE_WIDTH_FRACTION = 0.6
 
 _HIGHWAY_TYPES: t.FrozenSet[RoadType] = frozenset({RoadType.HIGHWAY, RoadType.HIGHWAY_RAMP})
+
+# Arm and tilt put the center of a lamp's pool this far toward the middle of the road.
+MAX_AIM_M: float = 4.0
+
+_Node = t.Tuple[int, int]
 
 
 def place_streetlights(
@@ -70,13 +77,14 @@ def place_streetlights(
             profile = road_profiles[road]
         segment.fixture_profile = profile
 
-        if profile is None:
+        if profile is None or profile.at_intersections:
             continue
 
         for light in place_lights_on_segment(segment, rng):
             light.tag = dataclasses.replace(light.tag, road=road_index)
             placed.append((light, segment))
 
+    placed += _place_lights_by_block(road_segments, rng)
     return _dedupe_streetlights(placed)
 
 
@@ -160,6 +168,129 @@ def _has_close_neighbor(
 
 
 # ---------------------------------------------------------------------------
+# Block-by-block placement (profiles with at_intersections)
+# ---------------------------------------------------------------------------
+
+
+def _place_lights_by_block(
+    road_segments: t.List[RoadSegment], rng: random.Random
+) -> t.List[t.Tuple[LightSource, RoadSegment]]:
+    """Light every intersection once, and divide the blocks between them evenly.
+
+    Road pieces are joined into whole roads first, so a piece that ends at a
+    driveway doesn't restart the spacing.
+
+    Args:
+        road_segments (list[RoadSegment]): All roads, with fixture profiles set.
+        rng (random.Random): Seeded RNG, for the side of the road.
+
+    Returns:
+        list[tuple[LightSource, RoadSegment]]: Lights of the roads whose profile
+        has at_intersections, each with the segment it is on.
+    """
+    indices = [
+        i for i, segment in enumerate(road_segments)
+        if segment.fixture_profile is not None and segment.fixture_profile.at_intersections
+    ]
+    segments = [road_segments[i] for i in indices]
+    intersections = _get_intersections(road_segments)
+    roads = build_car_roads(segments)
+    lit: t.Set[_Node] = set()
+    placed: t.List[t.Tuple[LightSource, RoadSegment]] = []
+    for road in range(len(roads)):
+        side_choice = rng.choice([-1, 1])
+        for distance, node in _get_block_stops(roads, road, segments, intersections):
+            if node in lit:
+                continue
+            if node is not None:
+                lit.add(node)
+            piece, light = _place_light_at(roads, road, distance, node, segments, side_choice)
+            light.tag = dataclasses.replace(light.tag, road=indices[piece])
+            placed.append((light, segments[piece]))
+    return placed
+
+
+def _get_intersections(road_segments: t.List[RoadSegment]) -> t.Set[_Node]:
+    """Places where three or more roads meet, driveways and alleys left out."""
+    ends = collections.Counter(
+        get_node(segment.geometry[end]) for segment in road_segments
+        if segment.road_type is not RoadType.SERVICE for end in (0, -1)
+    )
+    return {node for node, count in ends.items() if count >= 3}
+
+
+def _get_block_stops(
+    roads: CarRoads, road: int, segments: t.List[RoadSegment], intersections: t.Set[_Node]
+) -> t.List[t.Tuple[float, t.Optional[_Node]]]:
+    """Where one road's lights go.
+
+    Args:
+        roads (CarRoads): Joined roads.
+        road (int): Index of the road.
+        segments (list[RoadSegment]): Pieces the roads were joined from.
+        intersections (set[_Node]): Places where roads meet.
+
+    Returns:
+        list[tuple[float, _Node | None]]: Distance along the road of each light,
+        and its intersection (None between intersections).
+    """
+    span = slice(roads.starts[road], roads.starts[road + 1])
+    distance, points = roads.distance[span], roads.xy[span]
+    stops = [(float(d), node) for d, node in zip(distance, map(get_node, points))
+             if node in intersections]
+    # A road end that isn't an intersection bounds a block but gets no pole.
+    bounds = sorted({0.0, float(distance[-1]), *(d for d, _ in stops)})
+    spacing = segments[int(roads.piece[span][0])].fixture_profile.spacing
+    for start, end in zip(bounds[:-1], bounds[1:]):
+        count = max(round((end - start) / spacing), 1)
+        stops += [(start + (end - start) * i / count, None) for i in range(1, count)]
+    return sorted(stops, key=lambda stop: stop[0])
+
+
+def _place_light_at(
+    roads: CarRoads,
+    road: int,
+    distance: float,
+    node: t.Optional[_Node],
+    segments: t.List[RoadSegment],
+    side: int,
+) -> t.Tuple[int, LightSource]:
+    """Put one light beside a joined road.
+
+    Args:
+        roads (CarRoads): Joined roads.
+        road (int): Index of the road.
+        distance (float): Distance along it.
+        node (_Node, optional): The intersection it lights, if any. Its pool is
+            round and centered on the crossing, and the pole is on a corner.
+        segments (list[RoadSegment]): Pieces the roads were joined from.
+        side (int): +1 for the left edge of the road, -1 for the right.
+
+    Returns:
+        tuple[int, LightSource]: Index of the piece it is on, and the light.
+    """
+    first, last = int(roads.starts[road]), int(roads.starts[road + 1]) - 1
+    after = first + int(np.searchsorted(roads.distance[first:last + 1], distance, side="right"))
+    after = min(max(after, first + 1), last)
+    start, end = roads.xy[after - 1], roads.xy[after]
+    length = roads.distance[after] - roads.distance[after - 1]
+    tangent = (end - start) / length
+    point = np.array([*(start + tangent * (distance - roads.distance[after - 1])), 0.0])
+
+    piece = int(roads.piece[after - 1])
+    segment = segments[piece]
+    profile = segment.fixture_profile
+    direction = np.array([*tangent, 0.0])
+    if node is None:
+        return piece, _create_roadside_light(point, direction, side, segment)
+    position = _compute_light_position(point, direction, side, segment.width, profile.height)
+    position[:2] -= tangent * segment.width / 2.0
+    offset = point[:2] - position[:2]
+    return piece, StreetLight.create_from_profile(
+        profile, position, segment.road_type, offset=(float(offset[0]), float(offset[1])))
+
+
+# ---------------------------------------------------------------------------
 # Pool creation
 # ---------------------------------------------------------------------------
 
@@ -223,15 +354,33 @@ def place_lights_on_segment(
         else:
             sides = _get_sides_for_step(profile.side, i, side_choice)
         for side_sign in sides:
-            position = _compute_light_position(
-                point, tangent, side_sign, segment.width, profile.height
-            )
-            light = StreetLight.create_from_profile(
-                profile, position, segment.road_type
-            )
-            lights.append(light)
+            lights.append(_create_roadside_light(point, tangent, side_sign, segment))
 
     return lights
+
+
+def _create_roadside_light(
+    point: np.ndarray, tangent: np.ndarray, side_sign: int, segment: RoadSegment
+) -> LightSource:
+    """A light on the road's edge, with its pool on the pavement along the road.
+
+    Args:
+        point (np.ndarray): (3,) point on the centerline.
+        tangent (np.ndarray): (3,) unit direction of the road there.
+        side_sign (int): +1 for left side, -1 for right side.
+        segment (RoadSegment): The road, with its fixture profile.
+
+    Returns:
+        LightSource: The light.
+    """
+    profile = segment.fixture_profile
+    position = _compute_light_position(point, tangent, side_sign, segment.width, profile.height)
+    aim = _perpendicular_2d(tangent)[:2] * -side_sign * min(segment.width / 2.0, MAX_AIM_M)
+    return StreetLight.create_from_profile(
+        profile, position, segment.road_type,
+        direction=(float(tangent[0]), float(tangent[1])),
+        offset=(float(aim[0]), float(aim[1])),
+    )
 
 
 def _get_sides_for_step(

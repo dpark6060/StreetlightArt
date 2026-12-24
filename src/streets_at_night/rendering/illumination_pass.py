@@ -279,6 +279,52 @@ def effective_pool_radius(light: "LightSource") -> float:
     return model.radius
 
 
+def get_pool_reach(light: "LightSource") -> float:
+    """Farthest a light's pool gets from its center, in meters.
+
+    Args:
+        light (LightSource): Light source with a non-None illumination model.
+
+    Returns:
+        float: The pool radius, times its stretch if it has one.
+    """
+    radius = effective_pool_radius(light)
+    if isinstance(light.illumination, BeamIllumination):
+        return radius * max(light.illumination.stretch, 1.0 / light.illumination.stretch)
+    return radius
+
+
+def get_pool_center(light: "LightSource") -> t.Tuple[float, float]:
+    """Where a light's pool is centered: under it, or where a street lamp aims.
+
+    Args:
+        light (LightSource): Light source with a non-None illumination model.
+
+    Returns:
+        tuple[float, float]: (east, north) in meters.
+    """
+    x, y = float(light.position[0]), float(light.position[1])
+    if isinstance(light.illumination, BeamIllumination):
+        return x + light.illumination.offset[0], y + light.illumination.offset[1]
+    return x, y
+
+
+def get_beam_distance(
+    along: np.ndarray, across: np.ndarray, stretch: t.Union[float, np.ndarray]
+) -> np.ndarray:
+    """Distance to read a stretched pool's round falloff at.
+
+    Args:
+        along (np.ndarray): Offsets from the pool's center along its road.
+        across (np.ndarray): Offsets across the road.
+        stretch (float | np.ndarray): The pool's stretch.
+
+    Returns:
+        np.ndarray: Distances, same shape as the offsets.
+    """
+    return np.hypot(along / stretch, across * stretch)
+
+
 def _is_light_visible(
     light: "LightSource",
     bounds: t.Tuple[float, float, float, float],
@@ -306,8 +352,8 @@ def _is_light_visible(
         bool: True if the light should be painted.
     """
     min_x, min_y, max_x, max_y = bounds
-    radius = effective_pool_radius(light)
-    lx, ly = float(light.position[0]), float(light.position[1])
+    radius = get_pool_reach(light)
+    lx, ly = get_pool_center(light)
     if lx + radius < min_x or lx - radius > max_x or ly + radius < min_y or ly - radius > max_y:
         return False
 
@@ -435,7 +481,7 @@ def _paint_illumination_blob(
       cosine-incidence law for a point source at height h,
       ``1 / (1 + (r/h)^2)^1.5``, with a reflector band past the bulb cutoff
       that fades to zero at the housing cutoff (see ``_physical_falloff``). A taller pole gives a wider, flatter,
-      dimmer pool for free. Used by streetlights and parking lot lights.
+      dimmer pool for free. A street lamp's pool stretches along its road. Used by streetlights and parking lot lights.
     - Authored two-zone cone (``ConeIllumination``): the authored ``radius``
       with an inner flat zone and ``falloff`` fade. Used by lights with no
       meaningful pole height (signs, storefronts).
@@ -464,9 +510,10 @@ def _paint_illumination_blob(
     is_physical = isinstance(light.illumination, BeamIllumination)
     radius_m = effective_pool_radius(light)
 
-    cx = (light.position[0] - min_x) / resolution
-    cy = (max_y - light.position[1]) / resolution
-    radius_px = radius_m / resolution
+    center_x, center_y = get_pool_center(light)
+    cx = (center_x - min_x) / resolution
+    cy = (max_y - center_y) / resolution
+    radius_px = get_pool_reach(light) / resolution
 
     if radius_px < 1.0:
         return
@@ -496,6 +543,9 @@ def _paint_illumination_blob(
 
     model = light.illumination
     if is_physical:
+        if model.direction is not None:
+            ux, uy = model.direction
+            dist_m = get_beam_distance(dx_m * ux + dy_m * uy, dy_m * ux - dx_m * uy, model.stretch)
         falloff = _physical_falloff(
             dist_m, height, radius_m, model.bulb_fraction, model.reflector_falloff
         )

@@ -18,8 +18,8 @@ from streets_at_night.placement.building_builder import (
     _apply_height_jitter,
     _build_house_buildings,
     _filter_houses_without_osm_match,
-    _parse_height_tag,
-    _parse_levels_tag,
+    parse_height_tag,
+    parse_levels_tag,
     _resolve_building_height,
     build_buildings,
 )
@@ -112,8 +112,8 @@ def _make_buildings_gdf(polygon, building_tag="retail", height=None, levels=None
         ("", None),
     ],
 )
-def test_parse_height_tag_table(value, expected):
-    result = _parse_height_tag(value)
+def testparse_height_tag_table(value, expected):
+    result = parse_height_tag(value)
     if expected is None:
         assert result is None
     else:
@@ -135,8 +135,8 @@ def test_parse_height_tag_table(value, expected):
         (float("nan"), None),
     ],
 )
-def test_parse_levels_tag_table(value, expected):
-    result = _parse_levels_tag(value)
+def testparse_levels_tag_table(value, expected):
+    result = parse_levels_tag(value)
     if expected is None:
         assert result is None
     else:

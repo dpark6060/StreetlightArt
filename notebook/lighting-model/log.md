@@ -1,5 +1,9 @@
 # Lighting Model Log
 
+## 2026-12-23
+
+* **Creation** (uncommitted): Streetlight pools stretch along the road and are centered on it, in both renderers ([decisions](decisions.md)). Tests: `test_illumination_pass.py`, `test_gpu_parity.py`, `test_city_gpu.py`, `test_light_table.py`.
+
 ## 2026-12-22
 
 * **Creation** (uncommitted): Streetlight, parking and headlight pools light walls and roofs in both renderers ([decisions](decisions.md)).

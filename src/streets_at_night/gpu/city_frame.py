@@ -205,7 +205,7 @@ def build_stars(camera: Camera, width: int, height: int, config: SceneConfig) ->
         return empty
     rng = np.random.default_rng(config.seed)
     xs = rng.integers(0, width, size=stars.count)
-    ys = rng.integers(0, horizon_y, size=stars.count)
+    ys = rng.integers(0, min(horizon_y, height), size=stars.count)
     brightnesses = rng.uniform(stars.brightness_min, stars.brightness_max, size=stars.count)
     variations = rng.integers(
         -stars.color_variation, stars.color_variation + 1, size=(stars.count, 3)

@@ -17,6 +17,7 @@ from ..models.building import Building
 from ..models.road_segment import RoadSegment
 from ..models.zones import CommercialZone, DarkZone, ResidentialZone
 from .spatial_index import SpatialIndex
+from .traffic import Traffic
 
 if t.TYPE_CHECKING:
     from ..models.light_source import LightSource
@@ -39,6 +40,8 @@ class Scene:
         buildings: Building volumes (OSM footprints plus house-derived fill-in).
         lights: All light sources in the scene, as a flat list.
         car_pairs: CarLightPair references for render-time facing resolution.
+        traffic: The same cars as arrays that can drive (scene.traffic); None
+            until cars are placed.
         camera: The configured 3D camera.
         config: Scene configuration.
         transformer: Optional coordinate transformer for ENU ↔ WGS84 conversion.
@@ -83,6 +86,7 @@ class Scene:
         self.transformer = transformer
         self.lights: t.List["LightSource"] = []
         self.car_pairs: t.List[t.Any] = []  # CarLightPair, typed as Any to avoid circular import
+        self.traffic: t.Optional[Traffic] = None
         self._road_index: t.Optional[SpatialIndex] = None
         self._zone_index: t.Optional[SpatialIndex] = None
         self._light_index: t.Optional[SpatialIndex] = None

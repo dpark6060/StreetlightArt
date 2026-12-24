@@ -1,0 +1,30 @@
+seed = 42
+region_name = "los_angeles"
+look = "looks/night_v2.toml"
+
+# Downtown from the southwest, with the hills behind it.
+[camera]
+lat = 34.027
+lon = -118.283
+altitude_ft = 1900.0
+target_lat = 34.0505
+target_lon = -118.2545
+target_altitude_ft = 500.0
+fov = 50.0
+near = 50.0
+far = 60000.0
+
+[bounds]
+north = 34.13
+south = 33.99
+east = -118.16
+west = -118.32
+
+[terrain]
+enabled = true
+vertical_exaggeration = 1.0
+
+[skyline]
+enabled = true
+radius_km = 3.0
+lidar = true

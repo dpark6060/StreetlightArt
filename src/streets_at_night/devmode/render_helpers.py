@@ -186,7 +186,7 @@ def render_devmode_scene(
         PIL.Image.Image: The rendered frame at devmode render resolution.
     """
     for car_pair in scene.car_pairs:
-        car_pair.resolve_facing(scene.camera.get_forward())
+        car_pair.resolve_facing(scene.camera.position)
     render_width = config.devmode.render_width
     render_height = config.devmode.render_height
     backend = PillowBackend(render_width, render_height)

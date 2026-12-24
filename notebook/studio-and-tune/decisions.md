@@ -6,6 +6,13 @@ tags: [gpu, studio, tune, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## A vibe's settings are saved, its switch is not (2026-12-23, uncommitted)
+
+The user asked for a Vibe menu that opens Cyberpunk as a panel with settings.
+The settings are config (`[cyberpunk]`, in the look), so the inspector, Undo,
+Revert and Save work on them as on any other panel. The On switch stays session
+only, like Shimmer and Moving cars, so a saved look never opens in neon.
+
 ## The orbit stands on the terrain (2026-12-22, uncommitted)
 
 The pivot used to stay at the config target's height, so a pan or zoom could

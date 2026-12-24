@@ -11,9 +11,11 @@ from shapely.geometry import box
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.schema import LightConfig
 from streets_at_night.config.serde import dataclass_from_dict
+from streets_at_night.models.building import Building
 from streets_at_night.models.light_source import LightSource
-from streets_at_night.models.zones import CommercialZone
+from streets_at_night.models.zones import CommercialZone, Property
 from streets_at_night.placement.commercial_placer import (
+    WALL_LIGHT_OFFSET_M,
     _compute_grid_points,
     _get_edge_length,
     _get_edge_midpoint,
@@ -23,6 +25,7 @@ from streets_at_night.placement.commercial_placer import (
     _place_storefront_lights_on_longest_edge,
     place_commercial_lights,
     place_parking_grid,
+    place_wall_lights,
 )
 
 
@@ -340,6 +343,31 @@ def test_compute_grid_points_matches_old_nested_loop_implementation(parking_poly
     assert new_points == old_points
 
 
+def test_place_commercial_lights_by_property_uses_properties_only(light_config, small_footprint):
+    """The switch picks between the zone-wide grid and lots per building."""
+    # Arrange
+    zone = CommercialZone(
+        boundary=box(0, 0, 400, 400), building_footprints=[small_footprint],
+        parking_areas=[box(200, 200, 400, 400)],
+        properties=[Property(ground=[box(20, 0, 100, 100)], buildings=[small_footprint])],
+    )
+    commercial = light_config.commercial
+    commercial.parking_share, commercial.parking_leftover_yard = 1.0, 0.0
+    commercial.parking_leftover_driveway = 0.0
+
+    def place(by_property):
+        commercial.parking_by_property = by_property
+        lights = place_commercial_lights([zone], light_config, random.Random(1))
+        return [light.position for light in lights if light.tag.kind == "parking"]
+
+    # Act
+    grid, lots = place(False), place(True)
+
+    # Assert
+    assert grid and min(position[0] for position in grid) > 200
+    assert lots and max(position[0] for position in lots) < 100
+
+
 # ---------------------------------------------------------------------------
 # place_parking_grid
 # ---------------------------------------------------------------------------
@@ -405,6 +433,107 @@ def test_place_parking_grid_spacing_scale_default_matches_unscaled_behavior(
     assert len(a) == len(b)
     for la, lb in zip(a, b):
         np.testing.assert_array_almost_equal(la.position, lb.position)
+
+
+def test_place_parking_grid_lot_has_one_color(parking_polygon, light_config, rng):
+    # Act
+    lights = place_parking_grid(parking_polygon, light_config, rng, spacing_scale=0.2)
+
+    # Assert
+    assert len(lights) > 10
+    assert len({light.color for light in lights}) == 1
+
+
+# ---------------------------------------------------------------------------
+# place_wall_lights
+# ---------------------------------------------------------------------------
+
+
+def _make_building(x: float = 0.0, width: float = 60.0, depth: float = 30.0, **values) -> Building:
+    """A rectangular shop with its corner at (x, 0)."""
+    footprint = np.array([[x, 0.0], [x + width, 0.0], [x + width, depth], [x, depth]])
+    values = {"height": 5.0, "building_kind": "retail", "zone_class": "commercial", **values}
+    return Building(footprint=footprint, window_seed=1, **values)
+
+
+@pytest.fixture
+def wall_config(light_config):
+    """Commercial settings with a 10 m spacing and lights on every qualifying building."""
+    config = light_config.commercial
+    config.wall_light_spacing_min = config.wall_light_spacing_max = 10.0
+    config.wall_light_share = 1.0
+    return config
+
+
+def test_place_wall_lights_evenly_spaced_just_outside_every_wall(wall_config, rng):
+    # Act
+    lights = place_wall_lights([_make_building()], wall_config, rng)
+
+    # Assert: 6 + 3 + 6 + 3 lights on 60, 30, 60 and 30 m walls
+    xy = np.array([light.position[:2] for light in lights])
+    assert len(lights) == 18
+    south = np.sort(xy[np.isclose(xy[:, 1], -WALL_LIGHT_OFFSET_M), 0])
+    north = np.sort(xy[np.isclose(xy[:, 1], 30.0 + WALL_LIGHT_OFFSET_M), 0])
+    east = np.sort(xy[np.isclose(xy[:, 0], 60.0 + WALL_LIGHT_OFFSET_M), 1])
+    west = np.sort(xy[np.isclose(xy[:, 0], -WALL_LIGHT_OFFSET_M), 1])
+    np.testing.assert_allclose(south, [5, 15, 25, 35, 45, 55])
+    np.testing.assert_allclose(north, south)
+    np.testing.assert_allclose(east, [5, 15, 25])
+    np.testing.assert_allclose(west, east)
+
+
+def test_place_wall_lights_one_fixture_per_building(wall_config, rng):
+    # Act
+    lights = place_wall_lights([_make_building()], wall_config, rng)
+
+    # Assert
+    assert len({(light.color, light.brightness, light.position[2]) for light in lights}) == 1
+
+
+def test_place_wall_lights_never_above_the_roof(wall_config, rng):
+    # Act
+    lights = place_wall_lights([_make_building(height=2.5)], wall_config, rng)
+
+    # Assert
+    assert lights
+    assert all(light.position[2] == 2.5 for light in lights)
+
+
+@pytest.mark.parametrize("values", [
+    {"height": 40.0},
+    {"width": 10.0, "depth": 10.0},
+    {"zone_class": "residential"},
+    {"building_kind": "carport"},
+], ids=["tall", "small", "residential", "no walls"])
+def test_place_wall_lights_skips_other_buildings(values, wall_config, rng):
+    # Act
+    lights = place_wall_lights([_make_building(**values)], wall_config, rng)
+
+    # Assert
+    assert lights == []
+
+
+def test_place_wall_lights_none_on_a_shared_wall(wall_config, rng):
+    """Two attached shops: nothing hangs inside either one."""
+    # Act
+    lights = place_wall_lights([_make_building(0.0), _make_building(60.0)], wall_config, rng)
+
+    # Assert: 18 each, less 3 on each side of the shared wall
+    xy = np.array([light.position[:2] for light in lights])
+    inside = (xy[:, 0] > 0) & (xy[:, 0] < 120) & (xy[:, 1] > 0) & (xy[:, 1] < 30)
+    assert len(lights) == 30
+    assert not inside.any()
+
+
+def test_place_wall_lights_share_zero_places_none(wall_config, rng):
+    # Arrange
+    wall_config.wall_light_share = 0.0
+
+    # Act
+    lights = place_wall_lights([_make_building()], wall_config, rng)
+
+    # Assert
+    assert lights == []
 
 
 # ---------------------------------------------------------------------------

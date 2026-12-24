@@ -63,12 +63,12 @@ for the config camera, so they can look off from far-orbited views.
 | File | **Save to `<file>`** (Cmd+S; writes through `write_config`; disabled with no config file), **Save As...** (Cmd+Shift+S; see [Saving](#saving)), **Export (`<quality>`)** (Cmd+E; renders the current orbit view offscreen at the `--quality` preset size to `output/<region_name>_studio_<YYYYmmdd_HHMMSS>.png`, always High view quality) |
 | Edit | **Undo** (Cmd+Z): takes back the last change (see [Undo and Revert](#undo-and-revert)). Disabled when there is nothing to undo |
 | Streetlights | A submenu per road class (Highway, Highway ramp, Major road, Collector, Residential, Service) with **All pools** (when the class has more than one pool), **Unlit share** (when it has one), and **Pool 0**, **Pool 1**, ... |
-| Commercial | Parking lots, Signs, Storefronts |
-| Cars | Headlights, Taillights, Traffic (per-class car spacing, lamp separation) |
-| Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs** (colors, shading). **Surface**: Reflectance, how much light walls and roofs catch from nearby streetlights, parking lights and headlights (re-renders live). Only when the config has `[buildings]` |
+| Commercial | Parking lots, Signs, Storefronts, Wall lights |
+| Cars | Headlights, Taillights, **Traffic** submenu: Density, Speed, Gaps (see [Moving cars](#moving-cars)) |
+| Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs** (colors, shading). **Surface**: Reflectance, how much light walls and roofs catch from nearby streetlights, parking lights and headlights (re-renders live). **Skyline**: real 3D buildings (see [Skyline](#skyline)). Only when the config has `[buildings]` |
 | Ground | Ground and road colors, **Terrain** (on/off, vertical exaggeration; see [Terrain](#terrain)) |
-| Scene | Ground pools (pool brightness, knee, citywide color shift), Atmosphere, Glow, Grade and sky (exposure, tone map, vignette, stars) |
-| View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. **Match export brightness** (see [Matching the export's brightness](#matching-the-exports-brightness)). Session only, not saved |
+| Scene | Ground pools (pool brightness, knee, citywide color shift), Atmosphere, Glow, Grade and sky (exposure, tone map, vignette, stars), **Shimmer** submenu (see [Shimmer](#shimmer)) |
+| View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. **Match export brightness** (see [Matching the export's brightness](#matching-the-exports-brightness)). **Shimmer** (see [Shimmer](#shimmer)). **Moving cars** (see [Moving cars](#moving-cars)). **Vibe** submenu: Vaporwave and Cyberpunk (see [Vibes](#vibes)). **Camera** (see [Camera](#camera)). Session only, not saved, except the settings in the Vibe panels |
 | Window | Close all panels |
 
 ### Keyboard shortcuts
@@ -105,6 +105,80 @@ light re-evaluation takes about 53 ms instead of 39 ms on Rochester).
 With it on, total light is within about 1% of the export's. The picture's mean
 pixel value stays 2 to 4% above the export's, because a small view averages
 light before the tone map instead of after.
+
+### Shimmer
+
+**View > Shimmer** (off by default) makes lights shimmer live through the air,
+more with distance. Only lights move; ground and buildings stay still. Export
+is always still.
+
+**Scene > Shimmer > All layers** sets the amount (pixels of a 1920 pixel wide
+view), an overall speed, the distance where it starts, the distance where it
+reaches full strength, and how it grows in between. **Layer 0**, **1** and **2**
+set each layer's strength, swirl size and speed. These are the [`[heat_haze]`](animate.md#tuning-the-look-heat_haze-config-section)
+settings, so saving them changes `animate` too.
+
+### Moving cars
+
+**View > Moving cars** (off by default) makes cars drive along their roads, each
+lane at its own steady speed. Cars go one way per lane, loop on their road, and
+fade in and out over its last 15 m. They don't turn or stop. Turning it off puts
+them back where they were placed, which is also where Export draws them.
+
+**Cars > Traffic** has three panels, each with a control per road type (minor
+roads use Residential):
+
+- **Density**: cars per km of road, both directions together. Re-places lights.
+- **Speed**: driving speed in m/s. Takes effect at once.
+- **Gaps**: the closest two cars in a lane get, and how bunched traffic is
+  (the share of cars following at that distance). Re-places lights.
+
+### Camera
+
+**View > Camera** opens a panel that follows the camera as you drag, and moves
+it when you edit a value:
+
+- **Camera position**: latitude, longitude and altitude. Coordinates apply on
+  Enter and move the whole view. Altitude moves the camera straight up or down
+  while it keeps looking at the same spot.
+- **Looking at**: the ground in the middle of the view. A new coordinate moves
+  the view there.
+- **Direction**: heading, tilt and field of view.
+
+Coordinates farther from the city than the config's `camera.far` are refused.
+**Revert** goes back to the view the panel was opened on. The camera isn't part
+of Undo, and Save doesn't write it.
+
+### Vibes
+
+**View > Vibe** has two looks that recolor the finished picture, each with its
+own panel and song:
+
+- **Vaporwave**: indigo ground and buildings, pink streetlights, purple haze,
+  and a purple sky with a huge sun on the horizon.
+- **Cyberpunk**: navy buildings, cyan and orange streets, a dark blue sky, and
+  half the lit windows in red, orange, magenta or cyan.
+
+The **On** box at the top of a panel (off by default) switches its look on and
+the other one off. Export draws it too while it is on; `render` and
+`render --gpu` never do.
+
+The settings under it are saved with the look ([`[vaporwave]` and `[cyberpunk]`](../config.md#vaporwave-and-cyberpunk)),
+and Undo and Revert work on them. The On box is not saved.
+
+| Group | Settings |
+| --- | --- |
+| Sun | Opacity (0 hides it, as in Cyberpunk), Left / right (0 is where the config camera faces), Down / up, Size, Glow, and its colors |
+| Light filter | Filter strength (0 keeps the city's own colors), brightness into the filter, where warm lights split from cool ones, and the color each brightness turns into |
+| Neon windows | Share of the lit windows in sign colors, their brightness, and the four colors |
+| Sky | Three gradient colors, how high the gradient reaches, Stars |
+| Haze | Amount, Distance, near and far color |
+| Whole picture | Hue shift, Saturation, Contrast, Brightness |
+
+Vaporwave loops `assets/music/Home - Resonance.mp3`, which is copyrighted and
+ignored by git; without the file it is silent. Cyberpunk loops
+`assets/music/Night Grid.ogg`, which is ours: `uv run python tools/write_night_grid.py`
+writes it again after a change to the notes or sounds in that script.
 
 ## Settings panels
 
@@ -158,7 +232,7 @@ that covers the frame's edits.
 | Render | Grade, knee, haze, window glow/fade/max distance, glow shape | Next frame |
 | Lights | Lamp color/brightness, pool strength, beam angle, glow size, air clarity | Light table re-eval, about 40 ms |
 | Windows | Every window style field | Window table re-eval and upload, about 50 ms for 328k buildings |
-| Placement | Pole spacing, sides lit, pool weights, palettes, car spacing | Lights re-placed in the background, about 3 s |
+| Placement | Pole spacing, sides lit, pool weights, palettes, car density and gaps | Lights re-placed in the background, about 3 s |
 | Geometry | Wall/roof/ground/road colors, wall shading | GPU geometry rebuilt in the background, about 4 s |
 
 Placement and geometry jobs wait 0.35 s after your last edit, so a slider drag
@@ -174,6 +248,22 @@ most ramps, still pick per segment.
 **Ground > Terrain** turns real ground elevation on and off and sets the vertical exaggeration ([`[terrain]`](../config.md#terrain)). The ground, roads, buildings, and lights then follow the hills, hills hide what's behind them, and bridges rise over what they cross. A change rebuilds the geometry in the background like a color edit. The first time a place turns terrain on, the elevation tiles download (about 10 MB), which takes longer. Heights are meters above sea level, so the ground rises toward the camera; you may need to raise the camera altitude in the config.
 
 With terrain on, the pivot is the ground at the center of the view and follows the ground as you pan. The camera stays at least one near-plane distance (`camera.near`) above the ground: where an orbit or zoom would enter a hill, it rides over it. A camera that opens lower than that starts where it is and gains the clearance as it climbs. Studio still opens at the config camera, unless that camera is under the ground, in which case it opens above it.
+
+### Skyline
+
+**Buildings > Skyline > Real buildings** draws the real shape of tall
+buildings around the middle of the view, from public 3D city models,
+landmarks mapped piece by piece on OSM, and lidar for bigger buildings both lack ([sources](../skyline_sources.md)).
+Turn it off to go back to plain boxes everywhere. **Only taller than** (30 m,
+about 10 stories) picks which buildings get their real shape; the rest stay
+boxes. It goes by the surveyed height, because OSM lists many towers as a few
+meters high. The low parts of a tall building count as tall. They load
+in the background and appear when they arrive; the status bar says what is
+loading. Moving the view by a quarter of the **Radius** loads what is around the
+new place. Everything loaded stays until Studio closes, and downloads are cached.
+
+Only the drawn buildings change. Streetlights, parking lots, signs and wall
+lights stay where they were placed around the OSM buildings.
 
 ### Saving
 
@@ -192,7 +282,7 @@ a different folder therefore writes a new copy of the look there (e.g.
 Fields the GPU renderer doesn't use or that are baked when the scene is built
 are left out (`STALE_OR_SCENE_FIELDS` in `gpu/studio_spec.py`). These include
 house/zone placement, building heights, road pixel widths, CPU ground tiles,
-`[devmode]`, and `[heat_haze]`. Edit those in the TOML and restart Studio. The
+`[devmode]`, and the `[heat_haze]` noise grain. Edit those in the TOML and restart Studio. The
 scene cache key includes `[lights]`, `[zones]`, and `[buildings]`, so the scene
 rebuilds on its own when they change. `[windows]` is not in the key, so saved
 window edits never force a rebuild.

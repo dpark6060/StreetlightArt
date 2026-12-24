@@ -6,6 +6,47 @@ tags: [data, cache, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## Bad elevation: a median, only where it is bad (2026-12-24, uncommitted)
+
+The user suggested a low-pass filter. An average spreads a 10 km hole over its
+neighbors and softens every real hill, so the repair finds the bad pixels first
+and gives only those the median of the 9 x 9 around them. Two kinds exist: holes,
+single or in clumps, and streaks one row thin. A streak is told from a ridge by
+its width: it stands out over less than three pixels, by more than a 63 degree
+slope on both sides, or by more than four times the relief around it. The second
+test catches a 114 m spike on flat ground that the first allows. No mountain in
+Los Angeles or San Bernardino changes. Cliffs of the sea floor data stay; they
+are under water.
+
+## Real buildings: published models first, lidar second (2026-12-23, uncommitted)
+
+The user wanted full skylines, from 3D models where a city has them and lidar
+only as the backup. Models come from public I3S scene layers, read straight from
+their servers: no key, small pieces, and only what is near the view. Sources,
+dates and licenses are in `docs/skyline_sources.md`.
+
+The NGA layers behind about 100 cities state no license. The user should know
+that before selling prints.
+
+Rejected: Google's 3D tiles (billed key, no caching or offline use, daylight
+baked in), Overture (Rochester's downtown heights are wrong), and downloading
+whole-city model files (gigabytes, in a different format per city).
+
+Lidar is read only down to 3 m between a node's points, and the coarse nodes
+that tiles share stay in memory. Rochester's 3 km went from 414 s to 84 s with
+the same towers.
+
+## Synthetic houses follow the roads (2026-12-23, uncommitted)
+
+The house generator laid a north-south grid over a whole zone and never looked
+at roads: 36,454 of San Bernardino's 208,567 generated houses stood on one. Now
+houses line the roads, and there are 86,871 with none on a road. Half as many
+because the ground behind the rows stays empty, as backyards do, and because
+overlapping zone polygons no longer both build on the ground they share.
+Rejected: keeping the grid and dropping houses on roads, which leaves them
+facing north beside a curving street. Only residential, collector and minor
+roads have houses facing them; bigger ones have back fences.
+
 ## Bridges come from the unmerged network, in their own file (2026-12-22, uncommitted)
 
 Bridge heights need to know which part of a road is a bridge and on what layer.

@@ -1,5 +1,9 @@
 # CPU Renderer Log
 
+## 2026-12-23
+
+* **Fix** (uncommitted): The horizon glow band drew a quarter of the way down the image whenever the horizon was out of view: `compute_horizon_y` had a `height // 4` fallback. It now returns the real row, off the image if need be, and stars are drawn only when there is sky. Tests: `test_render_utils.py`, `test_city_buffers.py`. Shared with the GPU renderer.
+
 ## 2026-12-22
 
 * **Creation** (uncommitted): `building_light.py`: walls and roofs catch light from nearby pools, `[buildings] reflectance`; above 0, ground pools no longer show through buildings ([decisions](decisions.md)). At 0, six views of both cities are pixel-identical to before. San Bernardino at 7680x4320: 138 s at 0.4 against 131 s before (two alternating runs each), peak memory unchanged at about 14.5 GB. Tests: `test_building_light.py`.

@@ -24,6 +24,7 @@ dependencies = [
     "rendercanvas>=2.7.2",
     "glfw>=2.11.0",
     "imgui-bundle>=1.92.0,<1.92.900",
+    "laspy[lazrs]>=2.5",
 ]
 
 [project.scripts]

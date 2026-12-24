@@ -1,5 +1,15 @@
 # Data Log
 
+## 2026-12-24
+
+* **Creation** (uncommitted): `osm_loader.load_building_parts`: OSM `building:part` outlines with height and roof tags, one download per place. Seattle has 2,111. Tests: `test_osm_loader.py`.
+* **Fix** (uncommitted): `elevation_loader.repair` fixes bad pixels in the Terrarium tiles ([decisions](decisions.md)) and the loader logs how many, plus ground that still looks wrong. Pixels changed: Seattle 1,255 (down to -14,493 m, up to 414 m by the water), Los Angeles 969, San Bernardino 49, Rochester 32. Grid version 3: cached grids are resampled from the cached tiles. Tests: `test_elevation_loader.py`.
+
+## 2026-12-23
+
+* **Creation** (uncommitted): `scene_layers.py`, `skyline_models.json` (116 layers, 109 places) and `lidar_loader.py`: real 3D buildings and measured roof heights ([decisions](decisions.md)). Place files for Los Angeles, Chicago and Seattle. Tests: `test_scene_layers.py`, `test_lidar_loader.py`.
+* **Creation** (uncommitted): `load_service_roads`, `properties.py`, `road_lines.py`, `house_lots.py`; synthetic houses follow the roads ([decisions](decisions.md)). Scene cache v13. San Bernardino builds in 33 s, Rochester in 17 s. Tests: `test_properties.py`, `test_house_lots.py`, `test_osm_loader.py`.
+
 ## 2026-12-22
 
 * **Fix** (uncommitted): A failed bridge download (timeout, server error, offline) no longer crashes the load or waits 60 s, and osmnx's settings are put back after the query. Every OSM gpkg is now written in a temporary folder and moved into place, so an interrupted write leaves no broken file.

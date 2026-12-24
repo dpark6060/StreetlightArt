@@ -25,7 +25,13 @@ from .config.paths import compute_origin
 from .config.schema import BoundsConfig, SceneConfig
 from .data.bridge_spans import add_bridge_spans
 from .data.elevation_loader import load_elevation_grid
-from .data.osm_loader import load_bridges, load_buildings, load_land_use, load_roads
+from .data.osm_loader import (
+    load_bridges,
+    load_buildings,
+    load_land_use,
+    load_roads,
+    load_service_roads,
+)
 from .data.road_classifier import classify_roads
 from .models.terrain import Terrain
 from .placement.scene_builder import build_scene
@@ -129,12 +135,17 @@ def load_scene(
     buildings = load_buildings(bbox, cache_dir)
     _report(progress, f"  {len(buildings)} building footprints loaded.")
 
+    _report(progress, "Loading driveways and parking aisles...")
+    service_roads = load_service_roads(bbox, cache_dir)
+    if service_roads is None:
+        _report(progress, "  Driveway data unavailable (download failed): lots are placed without it.")
+
     _report(progress, "Building scene and spatial index...")
-    scene = build_scene(roads, transformer, camera, config, land_use, buildings)
+    scene = build_scene(roads, transformer, camera, config, land_use, buildings, service_roads)
     _report(progress, f"  {len(scene.road_segments)} segments indexed.")
 
-    # Not cached without bridge data, so the next load looks for it again.
-    if use_scene_cache and bridges is not None:
+    # Not cached when a download failed, so the next load tries it again.
+    if use_scene_cache and bridges is not None and service_roads is not None:
         save_scene_content(cache_dir, key, _content_from_scene(scene))
     return scene
 
@@ -204,6 +215,7 @@ def _content_from_scene(scene: Scene) -> dict:
         "buildings": scene.buildings,
         "lights": scene.lights,
         "car_pairs": scene.car_pairs,
+        "traffic": scene.traffic,
         "road_index": scene._road_index,
         "zone_index": scene._zone_index,
         "building_index": scene._building_index,
@@ -243,6 +255,7 @@ def _scene_from_content(
     )
     scene.lights = content["lights"]
     scene.car_pairs = content["car_pairs"]
+    scene.traffic = content["traffic"]
     scene._road_index = content["road_index"]
     scene._zone_index = content["zone_index"]
     scene._building_index = content["building_index"]

@@ -1,5 +1,23 @@
 # GPU Renderer Log
 
+## 2026-12-24
+
+* **Fix** (uncommitted): Seattle ran at 3 fps. Pool boxes were sized by the steepest slope on the whole terrain, and one bad elevation pixel made that 220 ([data](../data/log.md)), so each of 272,700 boxes was up to 24 km tall. They now use the steepest slope within 250 m of the light, share corners through an index buffer, and are depth-tested. Still frame at 3200x1800: 296 to 17 ms. Still frames of Rochester and San Bernardino are pixel-identical; Seattle changes by 2 of 255 at most, from the repaired ground, and frames with driving cars by 1 (2 in Seattle). Tests: `test_light_table.py`, `test_terrain.py`.
+* **Update** (uncommitted): `light_table.evaluate` runs big tables in parallel: 46 to 16 ms for Seattle's 311,196 lights, same records. Moving the camera there: 76 to 40 ms a frame.
+
+## 2026-12-23
+
+* **Update** (uncommitted): `city_cyberpunk.wgsl` is now `city_neon.wgsl` and draws either vibe from its `NeonConfig`. New: sun opacity, and neon windows ([decisions](decisions.md)). Tests: `test_city_gpu.py`, `test_vibes.py`.
+* **Creation** (uncommitted): Buildings with a mesh (`gpu/mesh_buffers.py`, `CityGeometry.building_keys`). Rochester with 744,513 more triangles: same frame times (about 22 ms still, 100 to 110 ms with a light re-evaluation, 1600x900), geometry rebuild 3.5 s. Skyline off, and off again after being on, is pixel-identical. Tests: `test_city_buffers.py`.
+* **Update** (uncommitted): The cyberpunk composite reads its colors, sun, sky and haze from `[cyberpunk]`, and gained hue, saturation, contrast and brightness. Its sky and sun ramps went from five colors to three.
+* **Creation** (uncommitted): Cyberpunk composite ([decisions](decisions.md)). Off, both cities' config views are pixel-identical to before. Tests: `test_city_gpu.py`, `test_cyberpunk.py`.
+* **Fix** (uncommitted): The horizon glow band drew a quarter of the way down the image whenever the horizon was out of view: `compute_horizon_y` had a `height // 4` fallback. It now returns the real row, off the image if need be, and stars are drawn only when there is sky. Tests: `test_render_utils.py`, `test_city_buffers.py`.
+* **Update** (uncommitted): Physical pool records carry the road direction times the stretch in `b.xy`, and decal boxes turn with the road. San Bernardino's terrain view at 1280x720, old look to new (24,405 more lights): 113 to 110 ms moving, 19 to 22 ms still.
+* **Fix** (uncommitted): Moving headlights blinked: `sprites.wgsl` hid a lamp by the one depth sample at its pixel, whose center can lie on the road in front of it. A light is now hidden only when all four pixel centers around it are nearer. San Bernardino, 1600x900, cameras 200 to 600 m from traffic: brightness jumps over 25% fell from 6 to 11 per car per second to 0.33 or less. Applies to every light, in stills and `tune` too. Tests: `test_city_gpu.py`.
+* **Creation** (uncommitted): Moving cars (`gpu/car_renderer.py`, `gpu/car_buffers.py`, `city_cars.wgsl`, `CityView.draw(car_travel=...)`; [decisions](decisions.md)). San Bernardino's terrain view, 59,768 cars: no measurable cost at 1280x720 (19 to 21 ms parked, 19 to 20 driving) or 3840x2160 (49 parked, 47 driving). Tests: `test_car_renderer.py` compares every record with numpy, on hills and a bridge.
+* **Creation** (uncommitted): Lights shimmer live (`gpu/haze_buffers.py`, `city_haze.wgsl`, `CityView.draw(shimmer_time=...)`; [decisions](decisions.md)). Off, San Bernardino's terrain view is pixel-identical to before at 1280x720 and 3840x2160. On, it adds 0.2 ms at 720p and 1.8 ms at 4K. Tests: `test_haze_buffers.py`, `test_city_gpu.py`.
+* **Update** (uncommitted): Lights stay on the GPU between frames (`CityRenderer.set_lights`) instead of uploading every frame. San Bernardino's terrain view, still camera, pixel-identical: 22.9 to 11.2 ms at 1280x720, 60.5 to 27.0 ms at 3840x2160 (medians). Tests: `test_city_gpu.py`.
+
 ## 2026-12-22
 
 * **Fix** (uncommitted): Two faults in roof light with terrain on. A pool on a roof lower than the ground at the pole ran past its decal box and ended in a line, and deck lights lit roofs far below them ([decisions](../lighting-model/decisions.md)). Tests: `test_city_gpu.py`.

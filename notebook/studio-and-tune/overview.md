@@ -48,6 +48,14 @@ light level of an export at the `--quality` size, by passing that width to
 `CityView.draw` ([GPU renderer](../gpu-renderer/overview.md)). It is session
 state like view quality: not saved, not an undo step, and Export is unchanged.
 
+View > Shimmer (off by default, session state too) passes a running clock to
+`CityView.draw` as `shimmer_time`. Its settings are the Scene > Shimmer panels,
+which edit `[heat_haze]`, so they also change `animate`.
+
+View > Moving cars (off by default, session state too) adds up the distance each
+traffic class has driven and passes it as `car_travel`; None parks the cars where
+they were placed. Its settings are the Cars > Traffic panels.
+
 Undo (`gpu/ui/history.py`) keeps the last 10 changes, each a full config copy
 from before a press-to-release gesture plus its work tags; undo restores the
 copy's fields onto the live config and re-routes those work tags. Each panel's

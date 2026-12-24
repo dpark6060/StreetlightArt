@@ -9,6 +9,9 @@ if t.TYPE_CHECKING:
     from ..camera.camera import Camera
     from ..models.light_source import LightSource
 
+# Image heights away from the image at which a horizon counts as out of reach.
+_FAR_OFF_SCREEN: int = 100
+
 
 def compute_horizon_y(
     camera: "Camera",
@@ -20,8 +23,9 @@ def compute_horizon_y(
     """Approximate the horizon screen y-coordinate.
 
     Projects a point far ahead on the ground plane (z=0) to find where the
-    horizon falls in screen space. Falls back to the image quarter-point if
-    the far point is behind the camera.
+    horizon falls in screen space. The result is not limited to the image: a
+    camera looking down has its horizon above the top row (negative), and one
+    looking up has it below the bottom row.
 
     Args:
         camera (Camera): The camera.
@@ -31,14 +35,13 @@ def compute_horizon_y(
         height (int): Image height in pixels.
 
     Returns:
-        int: Screen y-coordinate of the horizon line.
+        int: Screen y-coordinate of the horizon line, possibly off the image.
     """
-    from ..camera.projection import project_points
+    from ..camera.projection import project_points_full
 
     # Move far ahead in the camera's actual horizontal look direction.
     # Using +Y (north) was wrong for south-facing cameras: the point ended up
-    # behind the camera, project_points returned invalid, and the fallback
-    # height//4 placed the horizon ~25% from the top regardless of camera tilt.
+    # behind the camera.
     forward = camera.get_forward()
     horiz = np.array([forward[0], forward[1], 0.0])
     horiz_len = np.linalg.norm(horiz)
@@ -49,12 +52,15 @@ def compute_horizon_y(
 
     far_ahead = camera.position + horiz * camera.far * 0.9
     far_ahead[2] = 0.0
-    coords, valid = project_points(
+    coords, in_front, on_screen = project_points_full(
         far_ahead.reshape(1, 3), view_matrix, proj_matrix, (width, height)
     )
-    if valid[0]:
+    if not in_front[0]:  # only when looking steeply up: the horizon is far below the image
+        return _FAR_OFF_SCREEN * height
+    if on_screen[0]:
         return int(np.clip(coords[0, 1], 0, height - 1))
-    return height // 4
+    limit = _FAR_OFF_SCREEN * height
+    return math.floor(np.clip(coords[0, 1], -limit, limit))
 
 
 def extract_positions(lights: t.List["LightSource"]) -> np.ndarray:

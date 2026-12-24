@@ -206,7 +206,7 @@ def test_populate_lights_calls_streetlight_placer(
 ):
     # Arrange
     mock_streetlights.return_value = []
-    mock_cars.return_value = ([], [])
+    mock_cars.return_value = ([], [], None)
     mock_commercial.return_value = []
     segments = [_make_straight_segment(RoadType.HIGHWAY)]
     scene = _make_mock_scene(segments, scene_config)
@@ -227,7 +227,7 @@ def test_populate_lights_calls_car_placer(
 ):
     # Arrange
     mock_streetlights.return_value = []
-    mock_cars.return_value = ([], [])
+    mock_cars.return_value = ([], [], None)
     mock_commercial.return_value = []
     segments = [_make_straight_segment(RoadType.HIGHWAY)]
     scene = _make_mock_scene(segments, scene_config)
@@ -248,7 +248,7 @@ def test_populate_lights_calls_commercial_placer(
 ):
     # Arrange
     mock_streetlights.return_value = []
-    mock_cars.return_value = ([], [])
+    mock_cars.return_value = ([], [], None)
     mock_commercial.return_value = []
     scene = _make_mock_scene([], scene_config)
     rng = random.Random(42)
@@ -286,7 +286,7 @@ def test_populate_lights_adds_all_lights_to_scene(
         illumination=ConeIllumination(15.0, 2.0, 0.0),
     )
     mock_streetlights.return_value = [street_light]
-    mock_cars.return_value = ([car_light], [])
+    mock_cars.return_value = ([car_light], [], None)
     mock_commercial.return_value = []
     scene = _make_mock_scene([], scene_config)
     rng = random.Random(42)
@@ -307,7 +307,7 @@ def test_populate_lights_adds_car_pairs_to_scene(
     # Arrange
     mock_pair = mock.MagicMock()
     mock_streetlights.return_value = []
-    mock_cars.return_value = ([], [mock_pair])
+    mock_cars.return_value = ([], [mock_pair], None)
     mock_commercial.return_value = []
     scene = _make_mock_scene([], scene_config)
     rng = random.Random(42)
@@ -327,7 +327,7 @@ def test_populate_lights_passes_road_segments_to_streetlight_placer(
 ):
     # Arrange
     mock_streetlights.return_value = []
-    mock_cars.return_value = ([], [])
+    mock_cars.return_value = ([], [], None)
     mock_commercial.return_value = []
     segments = [_make_straight_segment(RoadType.MAJOR_ROAD)]
     scene = _make_mock_scene(segments, scene_config)
@@ -350,7 +350,7 @@ def test_populate_lights_uses_independent_child_rngs(
     # Arrange — capture the RNG passed to each placer
     captured_rngs = []
     mock_streetlights.side_effect = lambda segs, cfg, rng: captured_rngs.append(rng) or []
-    mock_cars.side_effect = lambda segs, cfg, rng: captured_rngs.append(rng) or ([], [])
+    mock_cars.side_effect = lambda segs, cfg, rng: captured_rngs.append(rng) or ([], [], None)
     mock_commercial.side_effect = lambda zones, cfg, rng: captured_rngs.append(rng) or []
     scene = _make_mock_scene([], scene_config)
     rng = random.Random(42)

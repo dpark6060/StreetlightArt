@@ -3,6 +3,7 @@
 the per-LightSource packers (gpu_scene.pack_pool_lights / pack_sprites)."""
 
 import copy
+import random
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,6 +13,7 @@ from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.schema import SceneConfig
 from streets_at_night.config.serde import dataclass_from_dict
 from streets_at_night.devmode.synthetic_scene import build_synthetic_scene
+from streets_at_night.gpu import light_table
 from streets_at_night.gpu.gpu_scene import POOL_LIGHT_FLOATS, pack_pool_lights, pack_sprites
 from streets_at_night.gpu.light_table import (
     CAR_CONE,
@@ -21,13 +23,17 @@ from streets_at_night.gpu.light_table import (
     SIGN,
     STOREFRONT,
     STREETLIGHT,
+    WALL,
     build_light_table,
     evaluate,
     set_light_ground,
 )
 from streets_at_night.models.car import CarLightPair
+from streets_at_night.models.commercial import create_wall_light
 from streets_at_night.models.illumination import BeamIllumination
 from streets_at_night.models.light_source import LightSource, LightTag
+from streets_at_night.models.road_types import RoadType
+from streets_at_night.models.streetlight import StreetLight, config_to_fixture_profile
 from streets_at_night.models.terrain import Terrain
 from streets_at_night.scene.bridge_decks import BridgeDecks, build_bridge_decks
 
@@ -47,7 +53,12 @@ def placed():
     config = dataclass_from_dict(SceneConfig, DEFAULTS)
     scene = build_synthetic_scene(config)
     for pair in scene.car_pairs:
-        pair.resolve_facing(scene.camera.get_forward())
+        pair.resolve_facing(scene.camera.position)
+    commercial = config.lights.commercial
+    scene.add_lights([
+        create_wall_light(np.array([x, -900.0, 2.5]), (255, 233, 196), brightness, commercial)
+        for x, brightness in ((100.0, 0.5), (120.0, 0.65), (140.0, 0.8))
+    ])
     return scene, config
 
 
@@ -89,18 +100,18 @@ def test_build_light_table_covers_every_kind(placed, flat):
     scene, config = placed
 
     # Act
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
 
     # Assert
     kinds = set(table.kind.tolist())
-    assert {STREETLIGHT, PARKING, SIGN, STOREFRONT, CAR_POINT, CAR_CONE} <= kinds
+    assert {STREETLIGHT, PARKING, SIGN, STOREFRONT, CAR_POINT, CAR_CONE, WALL} <= kinds
     assert len(table) == len(scene.lights)
 
 
 def test_evaluate_pools_match_per_light_packer(placed, flat):
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
 
     # Act
     pools, _ = evaluate(table, config, scene.camera, _WIDTH)
@@ -115,7 +126,7 @@ def test_evaluate_pools_match_per_light_packer(placed, flat):
 def test_evaluate_flat_ground_decal_box_is_margin_tall_at_zero(placed, flat):
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
 
     # Act
     pools, _ = evaluate(table, config, scene.camera, _WIDTH)
@@ -129,7 +140,7 @@ def test_evaluate_terrain_lifts_lights_but_not_their_height_above_ground(placed,
     """Positions gain the ground height; pole heights (pool shape, peak) don't change."""
     # Arrange
     scene, config = placed
-    on_flat = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    on_flat = build_light_table(scene, config, flat, _NO_DECKS)
     on_raised = set_light_ground(on_flat, raised, _NO_DECKS)
 
     # Act
@@ -147,14 +158,69 @@ def test_evaluate_decal_box_grows_with_reach_times_slope(placed, raised):
     """The box must still contain the ground at a pool's edge on the steepest slope."""
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, raised, _NO_DECKS)
+    table = build_light_table(scene, config, raised, _NO_DECKS)
 
     # Act
     pools, _ = evaluate(table, config, scene.camera, _WIDTH)
 
-    # Assert — physical/cone pools reach a.x, directional cones a.z
-    reach = np.where(pools[:, 3] == 3.0, pools[:, 10], pools[:, 8])
+    # Assert — physical/cone pools reach a.x, directional cones a.z; the box stands on
+    # the ground at the pole, so the pool's offset from it adds to the reach
+    aim = table.aim[_pooled_mask(table, config, scene.camera)]
+    reach = np.where(pools[:, 3] == 3.0, pools[:, 10], pools[:, 8]) + np.hypot(*aim.T)
     np.testing.assert_allclose(pools[:, 15], DECAL_GROUND_MARGIN_M + 0.5 * reach, rtol=1e-5)
+
+
+def test_evaluate_decal_box_ignores_a_cliff_far_away(placed):
+    """One steep spot elsewhere must not make every box tall: that costs the GPU 10x."""
+    # Arrange: flat ground, but for one 10 km peak 90 km from the lights
+    scene, config = placed
+    heights = np.zeros((401, 401), dtype=np.float32)
+    heights[20, 20] = 10000.0
+    cliff = Terrain((-1e5, -1e5), 500.0, heights)
+
+    # Act
+    table = build_light_table(scene, config, cliff, _NO_DECKS)
+    pools, _ = evaluate(table, config, scene.camera, _WIDTH)
+
+    # Assert
+    assert table.ground_slope > 10.0
+    np.testing.assert_allclose(pools[:, 15], DECAL_GROUND_MARGIN_M)
+
+
+def test_evaluate_a_pool_wider_than_the_slope_lookup_uses_the_steepest_slope(
+    placed, raised, monkeypatch
+):
+    # Arrange
+    scene, config = placed
+    monkeypatch.setattr(light_table, "SLOPE_RADIUS_M", 0.0)
+    table = build_light_table(scene, config, raised, _NO_DECKS)
+    table.nearby_slope[:] = 0.0
+
+    # Act
+    pools, _ = evaluate(table, config, scene.camera, _WIDTH)
+
+    # Assert
+    assert (pools[:, 15] > DECAL_GROUND_MARGIN_M).all()
+
+
+@pytest.mark.parametrize("reference_width", [None, _REFERENCE_WIDTH])
+def test_evaluate_in_runs_equals_evaluating_all_at_once(
+    placed, raised, monkeypatch, reference_width
+):
+    # Arrange
+    scene, config = placed
+    whole = build_light_table(scene, config, raised, _NO_DECKS)
+    expected = evaluate(whole, config, scene.camera, _WIDTH, reference_width)
+    monkeypatch.setattr(light_table, "_LIGHTS_PER_RUN", 37)
+    cut = build_light_table(scene, config, raised, _NO_DECKS)
+
+    # Act
+    result = evaluate(cut, config, scene.camera, _WIDTH, reference_width)
+
+    # Assert
+    assert len(cut.runs) > 5
+    np.testing.assert_array_equal(result[0], expected[0])
+    np.testing.assert_allclose(result[1], expected[1], rtol=1e-4)
 
 
 def _streetlight(road: int) -> LightSource:
@@ -174,7 +240,7 @@ def test_streetlight_on_a_bridge_stands_on_the_deck(placed, valley_bridge, valle
     decks = build_bridge_decks(valley_bridge, valley_terrain)
 
     # Act
-    table = build_light_table(scene, config, synthetic.camera, valley_terrain, decks)
+    table = build_light_table(scene, config, valley_terrain, decks)
     pools, _ = evaluate(table, config, synthetic.camera, _WIDTH)
 
     # Assert
@@ -199,7 +265,7 @@ def test_car_on_a_bridge_drives_on_the_deck(placed, valley_bridge, valley_terrai
     decks = build_bridge_decks(valley_bridge, valley_terrain)
 
     # Act
-    table = build_light_table(scene, config, synthetic.camera, valley_terrain, decks)
+    table = build_light_table(scene, config, valley_terrain, decks)
 
     # Assert
     assert len(table) == len(lights)
@@ -209,7 +275,7 @@ def test_car_on_a_bridge_drives_on_the_deck(placed, valley_bridge, valley_terrai
 def test_evaluate_sprites_match_per_light_packer(placed, flat):
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
 
     # Act
     _, sprites = evaluate(table, config, scene.camera, _WIDTH)
@@ -222,7 +288,7 @@ def test_evaluate_sprites_match_per_light_packer(placed, flat):
 def test_evaluate_brightness_edit_changes_only_that_pool(placed, flat):
     # Arrange — raise one pool's brightness range
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
     key, pool = table.groups[0]
     edited = copy.deepcopy(config)
     getattr(edited.lights.streetlights, key)[pool].profile.brightness_max *= 3.0
@@ -234,7 +300,7 @@ def test_evaluate_brightness_edit_changes_only_that_pool(placed, flat):
     after, _ = evaluate(table, edited, scene.camera, _WIDTH)
 
     # Assert — pool records are in table order for pooled lights
-    pooled = in_pool[_pooled_mask(table, config)]
+    pooled = in_pool[_pooled_mask(table, config, scene.camera)]
     assert np.all(after[pooled, 7] >= before[pooled, 7])
     assert np.any(after[pooled, 7] > before[pooled, 7])
     np.testing.assert_array_equal(after[~pooled], before[~pooled])
@@ -243,13 +309,13 @@ def test_evaluate_brightness_edit_changes_only_that_pool(placed, flat):
 def test_evaluate_height_edit_moves_pole_tops_and_rescales_pool(placed, flat):
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
     key, pool = table.groups[0]
     edited = copy.deepcopy(config)
     profile = getattr(edited.lights.streetlights, key)[pool].profile
     profile.height_min, profile.height_max = 20.0, 20.0
     group = 0
-    pooled = ((table.kind == STREETLIGHT) & (table.group == group))[_pooled_mask(table, config)]
+    pooled = ((table.kind == STREETLIGHT) & (table.group == group))[_pooled_mask(table, config, scene.camera)]
 
     # Act
     pools, _ = evaluate(table, edited, scene.camera, _WIDTH)
@@ -257,6 +323,32 @@ def test_evaluate_height_edit_moves_pole_tops_and_rescales_pool(placed, flat):
     # Assert
     np.testing.assert_allclose(pools[pooled, 2], 20.0)
     np.testing.assert_allclose(pools[pooled, 11], 20.0)
+
+
+def test_evaluate_matches_packer_for_stretched_and_intersection_poles(placed, flat):
+    """A road light and an intersection light as the placer makes them, against the table."""
+    # Arrange
+    synthetic, config = placed
+    config = copy.deepcopy(config)
+    cfg = config.lights.streetlights.highway[0].profile
+    cfg.road_stretch, cfg.intersection_boost = 1.6, 2.0
+    profile = config_to_fixture_profile(
+        cfg, random.Random(1), config.lights.streetlights.color_temp_shift_k)
+    profile.pool_index = 0
+    lights = [
+        StreetLight.create_from_profile(
+            profile, np.array([x, 0.0, profile.height]), RoadType.HIGHWAY, direction, (1.0, -3.0))
+        for x, direction in ((0.0, (0.6, 0.8)), (80.0, None))
+    ]
+    table = build_light_table(SimpleNamespace(lights=lights, car_pairs=[]), config, flat, _NO_DECKS)
+
+    # Act
+    pools, _ = evaluate(table, config, synthetic.camera, _WIDTH)
+
+    # Assert
+    expected = pack_pool_lights(lights, synthetic.camera, config)
+    np.testing.assert_allclose(_without_decal_box(pools), expected, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(np.hypot(pools[:, 12], pools[:, 13]), [1.6, 0.0], rtol=1e-6)
 
 
 def _sum_glow_light(glow_px: float, atmos) -> float:
@@ -285,7 +377,7 @@ def test_evaluate_reference_width_equal_to_width_changes_nothing(placed, flat):
     """Matching a frame to itself is a no-op, so the match adds no light of its own."""
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
     _, plain = evaluate(table, config, scene.camera, _WIDTH)
 
     # Act
@@ -300,7 +392,7 @@ def test_evaluate_reference_width_dims_one_pixel_cores_by_pixel_area(placed, fla
     quarter as wide, so it is drawn 16x dimmer there."""
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
     _, reference = evaluate(table, config, scene.camera, _REFERENCE_WIDTH)
     floored = reference[:, 7] == 1.0
 
@@ -320,7 +412,7 @@ def test_evaluate_reference_width_keeps_glows_too_small_for_this_frame(placed, f
     that drops it otherwise; losing it would leave this frame darker."""
     # Arrange
     scene, config = placed
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
     _, plain = evaluate(table, config, scene.camera, _WIDTH)
     _, reference = evaluate(table, config, scene.camera, _REFERENCE_WIDTH)
     dropped = (plain[:, 9] == 0.0) & (reference[:, 9] > 0.0)
@@ -343,7 +435,7 @@ def test_evaluate_reference_width_glow_keeps_its_share_of_the_frame(placed, flat
     # Arrange — the smallest glow the reference frame draws, and a middling one
     scene, config = placed
     atmos = config.atmosphere
-    table = build_light_table(scene, config, scene.camera, flat, _NO_DECKS)
+    table = build_light_table(scene, config, flat, _NO_DECKS)
     _, reference = evaluate(table, config, scene.camera, _REFERENCE_WIDTH)
     glowing = np.flatnonzero(reference[:, 9] > 0.0)
     target_px = np.quantile(reference[glowing, 9], quantile)
@@ -360,8 +452,8 @@ def test_evaluate_reference_width_glow_keeps_its_share_of_the_frame(placed, flat
     assert matched_light == pytest.approx(reference_light / 16.0, rel=0.02)
 
 
-def _pooled_mask(table, config):
+def _pooled_mask(table, config, camera):
     """Which table rows produce a pool record (for indexing pool output)."""
     from streets_at_night.gpu.light_table import _attributes
 
-    return _attributes(table, config).model != 0
+    return _attributes(table, config, camera).model != 0

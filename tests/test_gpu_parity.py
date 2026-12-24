@@ -35,6 +35,8 @@ from streets_at_night.rendering.illumination_pass import (
     _physical_falloff,
     compute_pool_peak,
     effective_pool_radius,
+    get_beam_distance,
+    get_pool_center,
 )
 
 try:
@@ -76,6 +78,8 @@ def lights():
         )
     return [
         light((-15.0, 5.0, 10.0), (255, 180, 90), BeamIllumination(140.0, 0.4, 2.5)),
+        light((-10.0, -12.0, 8.0), (255, 200, 140),
+              BeamIllumination(130.0, 0.4, 1.5, (0.8, 0.6), 1.6, (1.5, -2.0))),
         light((18.0, 8.0, 0.0), (120, 160, 255), ConeIllumination(12.0, 1.5, 0.3)),
         light((5.0, -14.0, 0.7), (255, 255, 230),
               DirectionalConeIllumination((0.6, 0.8), 25.0, 40.0, 1.5, 0.3)),
@@ -113,12 +117,15 @@ def _cpu_pool_map(lights, camera, config, ground_xy) -> np.ndarray:
     atmos = config.atmosphere
     total = np.zeros((*ground_xy.shape[:2], 3), dtype=np.float32)
     for light in lights:
-        dx = ground_xy[..., 0] - light.position[0]
-        dy = ground_xy[..., 1] - light.position[1]
+        center = get_pool_center(light)
+        dx, dy = ground_xy[..., 0] - center[0], ground_xy[..., 1] - center[1]
         dist = np.hypot(dx, dy)
         model = light.illumination
         radius = effective_pool_radius(light)
         if isinstance(model, BeamIllumination):
+            if model.direction is not None:
+                ux, uy = model.direction
+                dist = get_beam_distance(dx * ux + dy * uy, dy * ux - dx * uy, model.stretch)
             falloff = _physical_falloff(
                 dist, float(light.position[2]), radius, model.bulb_fraction, model.reflector_falloff
             )

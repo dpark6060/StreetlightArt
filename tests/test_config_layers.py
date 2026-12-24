@@ -275,3 +275,31 @@ def test_write_config_layered_round_trips(layered):
 
     # Assert
     assert reloaded == config
+
+
+# ---------------------------------------------------------------------------
+# Old car spacings
+# ---------------------------------------------------------------------------
+
+
+def test_old_car_spacing_in_a_file_becomes_cars_per_km(tmp_path):
+    # Arrange: meters between cars, 25 to 50, is 26.7 cars per km
+    place = tmp_path / "city.toml"
+    place.write_text("[lights.cars]\ndensity_highway_min = 25.0\ndensity_highway_max = 50.0\n")
+
+    # Act
+    cars = load_config(place).lights.cars
+
+    # Assert
+    assert cars.density_highway == 26.7
+
+
+def test_place_density_beats_the_looks_old_spacing(tmp_path):
+    # Arrange
+    (tmp_path / "old.toml").write_text(
+        "[lights.cars]\ndensity_major_min = 40.0\ndensity_major_max = 80.0\n")
+    place = tmp_path / "city.toml"
+    place.write_text('look = "old.toml"\n[lights.cars]\ndensity_major = 3.0\n')
+
+    # Act / Assert
+    assert load_config(place).lights.cars.density_major == 3.0

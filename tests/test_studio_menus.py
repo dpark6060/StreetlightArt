@@ -39,14 +39,14 @@ def _get_unannotated_paths(obj: object, path: str) -> list[str]:
 
 
 def test_get_studio_entries_one_panel_per_section_plus_inspector_panels(default_scene_config):
-    """Every section, the terrain panel, and every window panel is reachable from a menu."""
+    """Every section, terrain, the skyline, and every window panel is reachable from a menu."""
     # Act
     entries = get_studio_entries(default_scene_config)
 
     # Assert
     section_count = len(build_sections(default_scene_config))
     window_count = 1 + len(default_scene_config.windows.styles)
-    assert len(entries) == section_count + 1 + window_count
+    assert len(entries) == section_count + 2 + window_count
     assert len({e.path for e in entries}) == len(entries)
 
 
@@ -91,7 +91,7 @@ def test_get_studio_entries_windows_under_buildings(default_scene_config):
         "All buildings", "Residential", "Residential highrise", "Commercial",
         "Commercial highrise",
     ]
-    assert [e.label for e in buildings.entries] == ["Walls and roofs", "Surface"]
+    assert [e.label for e in buildings.entries] == ["Walls and roofs", "Surface", "Skyline"]
 
 
 def test_get_studio_entries_no_buildings_means_no_buildings_menu(default_scene_config):
@@ -113,6 +113,9 @@ def test_inspector_panel_targets_have_ui_metadata_on_every_field(default_scene_c
 
     # Act
     missing = _get_unannotated_paths(default_scene_config.terrain, "terrain")
+    missing += _get_unannotated_paths(default_scene_config.skyline, "skyline")
+    missing += _get_unannotated_paths(default_scene_config.vaporwave, "vaporwave")
+    missing += _get_unannotated_paths(default_scene_config.cyberpunk, "cyberpunk")
     missing += _get_unannotated_paths(windows, "windows") + [
         path
         for name, style in windows.styles.items()

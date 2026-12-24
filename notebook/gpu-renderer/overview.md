@@ -22,9 +22,13 @@ as the reference and fallback ([CPU renderer](../cpu-renderer/overview.md)).
 | Static geometry | `gpu/city_buffers.py` | Scene + `Terrain` to GPU arrays once: zone triangles for the zone color map, road segments and their cell grid, walls with per-wall records and roofs standing on the ground |
 | Bridge heights | `scene/bridge_decks.py` | `build_bridge_decks`: a height profile for every road that leaves the ground (0.3 to 0.4 s per city) |
 | Deck geometry | `gpu/deck_buffers.py` | Those profiles to deck triangles, plus the parts of the roads still painted on the ground |
-| Light table | `gpu/light_table.py` | Every placed light as arrays plus its stored random draws; `evaluate()` turns the current config into pool decals and sprites in numpy (about 40 ms for 260k lights) |
+| Light table | `gpu/light_table.py` | Every placed light as arrays plus its stored random draws; `evaluate()` turns the current config into pool decals and sprites in numpy, in parallel runs of 40,000 (16 ms for 311k lights) |
 | Window table | `gpu/window_buffers.py` | Packs the `WindowTable` (`rendering/window_table.py`) into per-building and per-floor storage buffers |
 | Frame uniforms | `gpu/city_frame.py` | Camera, atmosphere, knee, glow, grade, window globals (extinction, max distance, glow); star positions identical to the CPU |
+| Shimmer | `gpu/haze_buffers.py`, `city_haze.wgsl` | `[heat_haze]` noise tiles and uniforms; shifts each light sprite while `CityView.draw` gets a `shimmer_time` |
+| Vibes | `gpu/vibes.py`, `city_neon.wgsl` | A second composite: brightness and warmth pick a neon color, plus sky, sun and haze, all from `[vaporwave]` or `[cyberpunk]`; runs while `vibe` is given |
+| Building meshes | `gpu/mesh_buffers.py` | Real building shapes: upright triangles in one plane become one wall for the window shader, the rest are roof |
+| Moving cars | `gpu/car_buffers.py`, `gpu/car_renderer.py`, `city_cars.wgsl` | Compute pass that places every car, keeps those in view, and writes them as sprites and pools; runs while `CityView.draw` gets a `car_travel` |
 | Renderer | `gpu/city_renderer.py` | Surfaces (with procedural windows), deferred pool decals, sprites, window blur, composite |
 | Glue | `gpu/city_view.py` | Scene + LightTable + WindowTable + renderer; window draw and offscreen `render_image`; `refresh_windows()` re-evaluates the window table (about 50 ms for 142k buildings) |
 | Shaders | `gpu/shaders/city_*.wgsl`, `pool_falloff.wgsl` | Ground, decks, buildings, decals, post; pool falloff shared with `tune` |
@@ -45,7 +49,9 @@ The ground is one terrain surface (`city_terrain.wgsl`): a height grid
 strips and painted per pixel from a top-down zone color map plus the road
 segments listed in the pixel's cell, so roads on it are never separate geometry.
 Albedo alpha 1 marks ground; pool decals are boxes around each pool that light
-only ground pixels. Buildings stand on the lowest ground under their footprint,
+only ground pixels. A box is as tall as the pool's reach times the steepest slope
+within 250 m of the light, and the depth test drops its pixels whose surface lies
+outside it; tall boxes are what makes frames slow. Buildings stand on the lowest ground under their footprint,
 and the light table adds the ground height under each light. Terrain heights
 come from `scene_loader.load_terrain` ([data](../data/overview.md)).
 
@@ -84,6 +90,9 @@ a frame that wide draws them and redrawn for this frame with the same share of
 its light, and the horizon glow band keeps its share of the frame height. Only
 Studio's "Match export brightness" sets it; `render_image` (Export,
 `render --gpu`) never does. See [decisions](decisions.md).
+
+Pools, sprites and stars stay on the GPU (`CityRenderer.set_lights`) and upload
+again only when the camera, size, reference width or a light setting changes.
 
 The light math (pool falloff, glow core and wings, knee, tone map) is a
 line-for-line WGSL port of the CPU functions. `tests/test_gpu_parity.py` renders

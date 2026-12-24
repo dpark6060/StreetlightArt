@@ -1,5 +1,20 @@
 # Studio and Tune Log
 
+## 2026-12-24
+
+* **Update** (uncommitted): Buildings > Skyline has Only taller than. Changing it rebuilds from what is already loaded.
+
+## 2026-12-23
+
+* **Creation** (uncommitted): View > Vibe has two looks, one at a time. The first is renamed Vaporwave (`[vaporwave]`); the new Cyberpunk has its own song, Night Grid, synthesized by `tools/write_night_grid.py`.
+* **Creation** (uncommitted): View > Camera (`gpu/camera_panel.py`): live coordinates, altitude, heading, tilt and field of view, editable. `OrbitCamera` gained the moves behind them. Tests: `test_camera_panel.py`, `test_orbit_camera.py`.
+* **Creation** (uncommitted): View > Vibe > Cyberpunk is a panel: an On switch and the look's settings, with Undo, Revert and Save ([decisions](decisions.md)). Buildings > Skyline, loaded in the background as the view moves (`gpu/skyline_loader.py`). Tests: `test_studio_app.py`, `test_studio_menus.py`, `test_skyline.py`.
+* **Creation** (uncommitted): View > Cyberpunk (off by default, session only) with a looping song (`gpu/cyberpunk.SongPlayer`, pygame's mixer). Export follows it. Tests: `test_studio_app.py`, `test_cyberpunk.py`.
+* **Creation** (uncommitted): Commercial > Parking lots has Lots per building, Buildings with parking, Lot size, Poles around the edge, the three Rest weights and Yard light spacing.
+* **Creation** (uncommitted): Streetlight panels have Stretch along road, Intersection boost and Poles at intersections. `tune` aims its street poles at the road too.
+* **Creation** (uncommitted): View > Moving cars (off by default, session only) and Cars > Traffic > Density, Speed, Gaps, one control per road class. Shimmer gained Speed, Start distance and per-layer Swirl size; Amount goes to 10 px. Tests: `test_studio_app.py`, `test_studio_spec.py`.
+* **Creation** (uncommitted): View > Shimmer (off by default, session only) and Scene > Shimmer panels (All layers, then one per layer) over `[heat_haze]`. Tests: `test_studio_app.py`.
+
 ## 2026-12-22
 
 * **Creation** (uncommitted): Buildings > Surface panel with one Reflectance slider; edits only re-render. Tests: `test_studio_menus.py`.

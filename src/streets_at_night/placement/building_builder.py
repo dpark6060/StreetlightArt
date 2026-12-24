@@ -25,6 +25,7 @@ from shapely.strtree import STRtree
 
 from ..camera.coordinates import CoordinateTransformer, feet_to_meters, wgs84_to_enu_batch
 from ..config.schema import BuildingConfig
+from ..data.house_lots import drop_overlapping
 from ..models.building import Building
 from ..models.zones import ResidentialZone
 
@@ -370,7 +371,7 @@ def _parse_leading_float(text: str) -> t.Optional[float]:
     return float(match.group())
 
 
-def _parse_height_tag(value: t.Any) -> t.Optional[float]:
+def parse_height_tag(value: t.Any) -> t.Optional[float]:
     """Parse an OSM `height` tag value to meters.
 
     Accepts plain numbers ("12"), numbers with a unit suffix ("12 m"), and
@@ -393,7 +394,7 @@ def _parse_height_tag(value: t.Any) -> t.Optional[float]:
     return _parse_leading_float(text)
 
 
-def _parse_levels_tag(value: t.Any) -> t.Optional[float]:
+def parse_levels_tag(value: t.Any) -> t.Optional[float]:
     """Parse an OSM `building:levels` tag value to a floor count.
 
     Args:
@@ -453,11 +454,11 @@ def _resolve_building_height(
         float: Resolved height in meters, jittered only when derived from
             a type default.
     """
-    height = _parse_height_tag(height_tag)
+    height = parse_height_tag(height_tag)
     if height is not None:
         return height
 
-    levels = _parse_levels_tag(levels_tag)
+    levels = parse_levels_tag(levels_tag)
     if levels is not None:
         return levels * config.floor_height_m
 
@@ -508,7 +509,8 @@ def _build_house_buildings(
         return []
 
     osm_polygons = [Polygon(building.footprint) for building in osm_buildings]
-    unmatched = _filter_houses_without_osm_match(house_polygons, osm_polygons)
+    # Overlapping residential zones each fill the ground they share.
+    unmatched = drop_overlapping(_filter_houses_without_osm_match(house_polygons, osm_polygons))
 
     house_height_default = _get_type_default_height("house", config.height_defaults)
     return [

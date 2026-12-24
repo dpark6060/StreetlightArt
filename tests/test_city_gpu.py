@@ -2,6 +2,7 @@
 """GPU city renderer behavior (skipped without a wgpu adapter)."""
 
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -14,7 +15,9 @@ from streets_at_night.camera.camera import Camera
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.schema import FloatRange, KelvinRange, SceneConfig
 from streets_at_night.config.serde import dataclass_from_dict
-from streets_at_night.gpu.gpu_scene import pack_pool_lights, webgpu_view_projection
+from streets_at_night.gpu.city_frame import STAR_FLOATS
+from streets_at_night.gpu.gpu_scene import SPRITE_FLOATS, pack_pool_lights, webgpu_view_projection
+from streets_at_night.gpu.haze_buffers import HAZE_TILE_PX, build_haze_tiles
 from streets_at_night.gpu.light_table import CITY_POOL_FLOATS
 from streets_at_night.models.building import Building
 from streets_at_night.models.illumination import (
@@ -84,6 +87,7 @@ def _scene(camera, lights, side=10.0, height=12.0, roads=()):
     return SimpleNamespace(
         road_segments=list(roads), dark_zones=[], commercial_zones=[], residential_zones=[],
         buildings=[building], lights=lights, car_pairs=[], camera=camera,
+        traffic=None,
     )
 
 
@@ -136,6 +140,26 @@ def test_pool_lights_only_the_ground_at_reflectance_0(config, camera):
     roof = _pixel(camera, (5.0, 5.0, 12.0))
     assert lit[ground].sum() > dark[ground].sum() + 10
     assert np.abs(lit[roof] - dark[roof]).max() <= 1
+
+
+def test_lights_upload_only_when_they_change(config, camera):
+    # Arrange
+    view = CityView(_scene(camera, [_pool_light()]), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    with mock.patch.object(
+        view._renderer, "set_lights", autospec=True, side_effect=view._renderer.set_lights
+    ) as mock_set_lights:
+        view.render_image(camera, _SIZE)
+        view.render_image(camera, _SIZE)
+        still = mock_set_lights.call_count
+        view.render_image(_raise(camera, 10.0), _SIZE)
+        moved = mock_set_lights.call_count
+        view.refresh_lights()
+        view.render_image(_raise(camera, 10.0), _SIZE)
+
+    # Assert
+    assert (still, moved, mock_set_lights.call_count) == (1, 2, 3)
 
 
 def test_windows_light_only_window_cells(config, camera):
@@ -425,13 +449,16 @@ def _render_pools(config, camera, lights, pole_ground=0.0, raised=0.0):
         np.ndarray: (H, W, 3) linear image.
     """
     view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
-    frame, _, *rest = view._inputs(camera, _SIZE, True)
+    inputs = view._inputs(camera, _SIZE, True)
     pools = np.zeros((len(lights), CITY_POOL_FLOATS), dtype=np.float32)
     if lights:
         pools[:, :-1] = pack_pool_lights(lights, camera, config)
         pools[:, 2] += pole_ground
         pools[:, 14:17] = pole_ground, 30.0, raised
-    image = view._renderer.render_offscreen(frame, pools, *rest, size=_SIZE)
+    view._renderer.set_lights(
+        pools, np.zeros((0, SPRITE_FLOATS), np.float32), np.zeros((0, STAR_FLOATS), np.float32)
+    )
+    image = view._renderer.render_offscreen(*inputs, size=_SIZE)
     return _srgb_to_linear(image.astype(np.float64))
 
 
@@ -459,10 +486,11 @@ def _get_face_points(camera, on_roof):
     return points, inside & (points[..., other] < (9.7 if on_roof else 11.7))
 
 
+@pytest.mark.parametrize("road", [(), ((0.6, 0.8), 1.6, (0.5, 1.0))], ids=["round", "stretched"])
 @pytest.mark.parametrize("on_roof, front_pole", [
     (False, (3.0, -7.0, 9.0)), (False, (3.0, -14.0, 7.0)), (True, (3.0, -7.0, 9.0)),
 ])
-def test_building_light_matches_the_cpu_render(config, camera, on_roof, front_pole):
+def test_building_light_matches_the_cpu_render(config, camera, on_roof, front_pole, road):
     """The WGSL and numpy versions light the same wall and roof by the same amount."""
     # Arrange — a pole in front, nearer than it is tall or twice as far; one over the
     # roof, a car and a sign facing the wall
@@ -474,8 +502,8 @@ def test_building_light_matches_the_cpu_render(config, camera, on_roof, front_po
         LightSource(position=np.array(position), color=(255, 200, 120), brightness=0.8, size=0.0,
                     glow_radius=0.0, illumination_intensity=0.8, illumination=model)
         for position, model in (
-            (front_pole, BeamIllumination(140.0, 0.4, 2.0)),
-            ((7.0, 6.0, 17.0), BeamIllumination(120.0)),
+            (front_pole, BeamIllumination(140.0, 0.4, 2.0, *road)),
+            ((7.0, 6.0, 17.0), BeamIllumination(120.0, 1.0, 1.0, *road)),
             ((6.0, -9.0, 0.7), DirectionalConeIllumination((0.0, 1.0), 25.0, 40.0, 1.5, 0.3)),
             ((2.0, -1.0, 3.0), ConeIllumination(12.0, 1.5, 0.3)),
         )
@@ -617,6 +645,31 @@ def test_hill_hides_building_behind_it(config, camera):
     assert hidden[wall].sum() < 15
 
 
+def test_lamp_on_the_road_never_blinks_as_it_moves(config):
+    """The ground around a lamp at road level must not hide it, wherever in a pixel it is."""
+    # Arrange: a low view, where one pixel covers meters of road
+    camera = Camera(
+        position=np.array([0.0, -400.0, 100.0]), target=np.array([0.0, 0.0, 0.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=1.0, far=5000.0,
+    )
+    dark = _render(config, camera, [])
+
+    def get_light(y):
+        lamp = LightSource(
+            position=np.array([30.0, y, 0.0]), color=(255, 255, 255), brightness=0.8, size=0.3,
+            glow_radius=3.0, illumination_intensity=0.0, tag=LightTag("storefront"),
+        )
+        row, column = _pixel(camera, (30.0, y, 0.0))
+        window = np.s_[row - 2:row + 3, column - 2:column + 3]
+        return (_render(config, camera, [lamp])[window] - dark[window]).max()
+
+    # Act
+    light = [get_light(y) for y in np.arange(-60.0, -50.0, 0.7)]
+
+    # Assert
+    assert min(light) > 0.5 * max(light)
+
+
 def _low_far_storefronts():
     """Storefront lights 1 m off the ground, 12 to 16 km north of the origin.
 
@@ -709,13 +762,14 @@ def _far_streetlights():
     ]
 
 
-def _draw_live(view, camera, reference_width):
+def _draw_live(view, camera, reference_width, shimmer_time=None):
     """Draw a _SIZE frame the way Studio's live view does and read it back.
 
     Args:
         view (CityView): The view to draw.
         camera (Camera): Render camera.
         reference_width (int | None): Width of the export to match, or None.
+        shimmer_time (float | None): Seconds into the shimmer, or None for still lights.
 
     Returns:
         np.ndarray: (H, W, 3) linear image.
@@ -725,7 +779,7 @@ def _draw_live(view, camera, reference_width):
         size=(width, height, 1), format=wgpu.TextureFormat.rgba8unorm,
         usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC,
     )
-    view.draw(camera, texture.create_view(), _SIZE, True, reference_width)
+    view.draw(camera, texture.create_view(), _SIZE, True, reference_width, shimmer_time)
     # 320 px * 4 bytes is already a multiple of the 256-byte row alignment.
     data = _DEVICE.queue.read_texture(
         {"texture": texture, "origin": (0, 0, 0)},
@@ -769,3 +823,143 @@ def test_draw_with_reference_width_adds_the_light_the_wide_frame_has(config):
     # Assert
     assert plain > 3.0 * wide
     assert matched == pytest.approx(wide, rel=0.1)
+
+
+def _get_centroid(image):
+    """Brightness-weighted mean (x, y) of an image, in pixels."""
+    weight = image.sum(axis=2)
+    rows, cols = np.indices(weight.shape)
+    return np.array([(cols * weight).sum(), (rows * weight).sum()]) / weight.sum()
+
+
+@pytest.fixture
+def lamp_view(config, camera):
+    """One lamp with no pool on a black frame, shimmering fully from 1 m away."""
+    profile = config.lights.streetlights.highway[0].profile
+    profile.brightness_min = profile.brightness_max = 3.0
+    profile.height_min = profile.height_max = 20.0
+    profile.illumination_intensity = 0.0
+    profile.glow_radius = 0.0
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    config.grade.tonemap = "clip"
+    config.heat_haze.max_distance_m = 1.0
+    config.heat_haze.amplitude_px = 18.0
+    return CityView(_scene(camera, [_pool_light()]), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+
+def test_shimmer_moves_a_light_by_the_layered_noise(config, camera, lamp_view):
+    """The shift is minus the summed layers at the light's pixel, as the CPU warp moves it."""
+    # Arrange
+    time_s = 0.37
+    dark = _draw_live(
+        CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE), camera, None)
+    clip = webgpu_view_projection(camera).astype(np.float64) @ np.array([5.0, 5.0, 20.0, 1.0])
+    ndc = clip[:2] / clip[3]
+    resolution = _SIZE[0] / 1920.0
+    pixel = np.array([(ndc[0] + 1.0) * 0.5 * _SIZE[0], (1.0 - ndc[1]) * 0.5 * _SIZE[1]])
+    tiles = build_haze_tiles(config.heat_haze).astype(np.float64)
+    noise = np.zeros(2)
+    for tile, layer in zip(tiles, config.heat_haze.layers):
+        wind = np.array([layer.wind_x_pxs, layer.wind_y_pxs]) * time_s
+        # Texel centers sit at half pixels, as the GPU's linear filter reads them.
+        x, y = pixel / resolution + wind - 0.5
+        col, row = int(np.floor(x)), int(np.floor(y))
+        fx, fy = x - col, y - row
+        for dy, dx, share in (
+            (0, 0, (1 - fx) * (1 - fy)), (0, 1, fx * (1 - fy)), (1, 0, (1 - fx) * fy), (1, 1, fx * fy),
+        ):
+            noise += layer.weight * share * tile[
+                (row + dy) % HAZE_TILE_PX, (col + dx) % HAZE_TILE_PX, :2]
+    expected = -noise * config.heat_haze.amplitude_px * resolution
+
+    # Act
+    still = _get_centroid(_draw_live(lamp_view, camera, None) - dark)
+    moved = _get_centroid(_draw_live(lamp_view, camera, None, time_s) - dark)
+
+    # Assert
+    assert np.linalg.norm(expected) > 1.0
+    np.testing.assert_allclose(moved - still, expected, atol=0.15)
+
+
+def test_shimmer_at_no_amplitude_is_the_still_image(config, camera, lamp_view):
+    # Arrange
+    config.heat_haze.amplitude_px = 0.0
+
+    # Act
+    still = _draw_live(lamp_view, camera, None)
+    shimmering = _draw_live(lamp_view, camera, None, 1.0)
+
+    # Assert
+    assert still.max() > 0.5
+    np.testing.assert_array_equal(shimmering, still)
+
+
+def test_vaporwave_sun_stands_behind_the_building_and_off_is_untouched(config):
+    # Arrange: level view north, so the horizon crosses the middle of the frame
+    camera = Camera(
+        position=np.array([5.0, -100.0, 6.0]), target=np.array([5.0, 0.0, 6.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    before = view.render_image(camera, _SIZE)
+
+    # Act
+    neon = view.render_image(camera, _SIZE, vibe=config.vaporwave).astype(np.int32)
+    after = view.render_image(camera, _SIZE)
+
+    # Assert
+    sun = neon[_pixel(camera, (5.0, 0.0, 6.0 + 100.0 * np.tan(np.radians(6.0))))]
+    building = neon[_pixel(camera, (5.0, 0.0, 6.0))]
+    sky = neon[2, 2]
+    assert sun[0] > 200 and sun[0] > sun[2]
+    assert building.max() < 130
+    assert sky[2] > sky[0] > sky[1]
+    np.testing.assert_array_equal(before, after)
+
+
+def test_cyberpunk_has_no_sun_and_paints_lit_windows(config):
+    # Arrange: the same view, once without neon windows
+    camera = Camera(
+        position=np.array([5.0, -40.0, 6.0]), target=np.array([5.0, 0.0, 6.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+    config.windows.styles["commercial"].lit_fraction = 1.0
+    config.cyberpunk.windows.share = 1.0
+    for name in ("first", "second", "third", "fourth"):
+        setattr(config.cyberpunk.windows, name, "#FF0000")
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    painted = view.render_image(camera, _SIZE, vibe=config.cyberpunk).astype(np.int32)
+    config.cyberpunk.windows.share = 0.0
+    plain = view.render_image(camera, _SIZE, vibe=config.cyberpunk).astype(np.int32)
+
+    # Assert: only the building changes, to red; the sky is blue where the sun would be
+    changed = np.abs(painted - plain).max(axis=-1) > 60
+    assert changed.any()
+    assert (painted[changed][:, 0] > painted[changed][:, 2]).mean() > 0.9
+    sky = painted[_pixel(camera, (5.0, 0.0, 6.0 + 40.0 * np.tan(np.radians(18.0))))]
+    assert sky[2] > sky[0]
+
+
+def test_vibe_window_and_export_show_the_same_colors(config, camera):
+    """An sRGB window texture encodes on write; the export's shader does it itself."""
+    # Arrange
+    scene = _scene(camera, [_pool_light()])
+    export = CityView(scene, config, "rgba8unorm", _FLAT, device=_DEVICE)
+    window = CityView(scene, config, "rgba8unorm-srgb", _FLAT, device=_DEVICE)
+    texture = _DEVICE.create_texture(
+        size=(*_SIZE, 1), format="rgba8unorm-srgb",
+        usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC)
+
+    # Act
+    expected = export.render_image(camera, _SIZE, vibe=config.vaporwave).astype(np.int32)
+    window.draw(camera, texture.create_view(), _SIZE, high_quality=True, vibe=config.vaporwave)
+
+    # Assert
+    data = _DEVICE.queue.read_texture(
+        {"texture": texture}, {"bytes_per_row": _SIZE[0] * 4, "rows_per_image": _SIZE[1]},
+        (*_SIZE, 1))
+    shown = np.frombuffer(data, np.uint8).reshape(_SIZE[1], _SIZE[0], 4)[..., :3]
+    assert np.abs(shown.astype(np.int32) - expected).max() <= 1

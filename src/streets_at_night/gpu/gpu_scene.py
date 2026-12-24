@@ -22,7 +22,7 @@ from ..models.illumination import (
 from ..models.light_source import LightSource
 from ..rendering.building_pass import get_all_walls, get_face_shade
 from ..rendering.color_space import srgb255_to_linear
-from ..rendering.illumination_pass import compute_pool_peak, effective_pool_radius
+from ..rendering.illumination_pass import compute_pool_peak, effective_pool_radius, get_pool_center
 from ..rendering.light_pass import compute_light_sprite
 from ..rendering.render_utils import apply_brightness_falloff, camera_distance, compute_focal_length
 from .tuning_scene import ROAD_X_RANGE, ROAD_Y_RANGE, Box, TuningScene, building_colors
@@ -153,11 +153,13 @@ def pack_pool_lights(lights: t.List[LightSource], camera: Camera, config: SceneC
             light, atmos.illumination_brightness, camera.position, atmos.falloff_distance
         )
         lin = srgb255_to_linear(light.color)
-        x, y, z = (float(v) for v in light.position)
+        x, y = get_pool_center(light)
+        z = float(light.position[2])
         if isinstance(model, BeamIllumination):
             kind = POOL_PHYSICAL
             a = (effective_pool_radius(light), model.bulb_fraction, model.reflector_falloff, z)
-            b = (0.0, 0.0, 0.0, 0.0)
+            ux, uy = model.direction or (0.0, 0.0)
+            b = (ux * model.stretch, uy * model.stretch, 0.0, 0.0)
         elif isinstance(model, DirectionalConeIllumination):
             kind = POOL_DIRECTIONAL
             a = (*model.direction, model.length, math.radians(model.beam_angle_deg / 2.0))

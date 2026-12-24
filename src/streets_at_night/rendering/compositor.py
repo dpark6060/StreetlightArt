@@ -143,7 +143,7 @@ def _add_stars(
         return
 
     xs = rng.integers(0, width, size=config.count)
-    ys = rng.integers(0, horizon_y, size=config.count)
+    ys = rng.integers(0, min(horizon_y, height), size=config.count)
     brightnesses = rng.uniform(config.brightness_min, config.brightness_max, size=config.count)
     variations = rng.integers(
         -config.color_variation, config.color_variation + 1, size=(config.count, 3)

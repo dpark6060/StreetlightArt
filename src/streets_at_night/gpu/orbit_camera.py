@@ -13,8 +13,8 @@ from ..rendering.terrain_raycast import get_terrain_distances
 _ROTATE_DEG_PER_PX: float = 0.3
 
 # Pitch is kept off the horizon and off straight-down, where yaw degenerates.
-_PITCH_MIN_DEG: float = 2.0
-_PITCH_MAX_DEG: float = 89.0
+PITCH_MIN_DEG: float = 2.0
+PITCH_MAX_DEG: float = 89.0
 
 # Distance multiplier per scroll notch, and the allowed zoom range in meters.
 _ZOOM_STEP: float = 1.1
@@ -27,6 +27,17 @@ _DEFAULT_PIVOT: tuple = (8.0, 2.0, 0.0)
 _DEFAULT_YAW_DEG: float = -70.0
 _DEFAULT_PITCH_DEG: float = 15.0
 _DEFAULT_DISTANCE_M: float = 45.0
+
+
+@dataclass(frozen=True)
+class OrbitView:
+    """Where an orbit camera was, to go back to (see OrbitCamera's fields)."""
+
+    pivot: np.ndarray
+    yaw_deg: float
+    pitch_deg: float
+    distance: float
+    fov_deg: float
 
 
 @dataclass
@@ -188,9 +199,7 @@ class OrbitCamera:
             dy_px (float): Vertical drag in pixels (screen y grows downward).
         """
         self.yaw_deg = (self.yaw_deg - dx_px * _ROTATE_DEG_PER_PX) % 360.0
-        pitch = self.pitch_deg + dy_px * _ROTATE_DEG_PER_PX
-        self.pitch_deg = min(max(pitch, _PITCH_MIN_DEG), _PITCH_MAX_DEG)
-        self._raise_clearance()
+        self.set_pitch(self.pitch_deg + dy_px * _ROTATE_DEG_PER_PX)
 
     def pan(self, dx_px: float, dy_px: float, viewport_width_px: int) -> None:
         """Slide the pivot across the ground so the scene follows the mouse.
@@ -211,7 +220,11 @@ class OrbitCamera:
         # Ground-plane right and away-from-camera directions.
         right = np.array([-math.sin(yaw), math.cos(yaw), 0.0])
         away = np.array([-math.cos(yaw), -math.sin(yaw), 0.0])
-        moved = self.pivot + (-dx_px * right + dy_px * away) * meters_per_px
+        self._slide((-dx_px * right + dy_px * away) * meters_per_px)
+
+    def _slide(self, offset: np.ndarray) -> None:
+        """Move the pivot, and the eye with it, by a (3,) level offset over the ground."""
+        moved = self.pivot + offset
         if self._terrain is not None:
             moved[2] += self._ground_height(moved) - self._ground_height(self.pivot)
         self.pivot = moved
@@ -225,6 +238,80 @@ class OrbitCamera:
         """
         distance = self.distance / (_ZOOM_STEP ** notches)
         self.distance = min(max(distance, self.min_distance), self.max_distance)
+        self._raise_clearance()
+
+    @property
+    def heading_deg(self) -> float:
+        """Compass direction the camera faces: 0 north, 90 east."""
+        return (270.0 - self.yaw_deg) % 360.0
+
+    def set_heading(self, heading_deg: float) -> None:
+        """Swing around the pivot to face a compass direction (degrees)."""
+        self.yaw_deg = (270.0 - heading_deg) % 360.0
+        self._raise_clearance()
+
+    def set_pitch(self, pitch_deg: float) -> None:
+        """Swing up or down around the pivot, within the pitch limits (degrees)."""
+        self.pitch_deg = min(max(pitch_deg, PITCH_MIN_DEG), PITCH_MAX_DEG)
+        self._raise_clearance()
+
+    def get_view_center(self) -> np.ndarray:
+        """The (3,) ground point in the middle of the view.
+
+        Over terrain that is the pivot. Flat ground is at z = 0, which the pivot
+        of a config camera can be above or below.
+        """
+        eye = self.eye_position()
+        if self._terrain is not None or eye[2] <= 0.0 or eye[2] <= self.pivot[2]:
+            return self.pivot.copy()
+        return eye + (self.pivot - eye) * (eye[2] / (eye[2] - self.pivot[2]))
+
+    def get_height_above_ground(self) -> float:
+        """How far the camera is above the ground under it, in meters."""
+        eye = self.eye_position()
+        return float(eye[2]) - (self._ground_height(eye) if self._terrain is not None else 0.0)
+
+    def move_eye_to(self, x: float, y: float) -> None:
+        """Slide the whole view until the camera is over an ENU point."""
+        eye = self.eye_position()
+        self._slide(np.array([x - eye[0], y - eye[1], 0.0]))
+
+    def move_center_to(self, x: float, y: float) -> None:
+        """Slide the whole view until an ENU point is in the middle of it."""
+        center = self.get_view_center()
+        self._slide(np.array([x - center[0], y - center[1], 0.0]))
+
+    def set_altitude(self, z: float) -> None:
+        """Move the camera straight up or down, still looking at the same ground.
+
+        Stops where the view would pass the pitch or zoom limits, or enter the
+        ground.
+
+        Args:
+            z (float): Camera height in ENU meters.
+        """
+        center = self.get_view_center()
+        eye = self.eye_position()
+        across = math.hypot(eye[0] - center[0], eye[1] - center[1])
+        highest = min(
+            across * math.tan(math.radians(PITCH_MAX_DEG)),
+            math.sqrt(max(self.max_distance**2 - across**2, 0.0)),
+        )
+        lowest = across * math.tan(math.radians(PITCH_MIN_DEG))
+        eye[2] = center[2] + max(min(z - center[2], highest), lowest)
+        self._aim(eye, center)
+        self._raise_clearance()
+
+    def get_view(self) -> OrbitView:
+        """The current view, for set_view."""
+        return OrbitView(
+            self.pivot.copy(), self.yaw_deg, self.pitch_deg, self.distance, self.fov_deg)
+
+    def set_view(self, view: OrbitView) -> None:
+        """Go back to an earlier view."""
+        self.pivot = view.pivot.copy()
+        self.yaw_deg, self.pitch_deg = view.yaw_deg, view.pitch_deg
+        self.distance, self.fov_deg = view.distance, view.fov_deg
         self._raise_clearance()
 
     def reset(self) -> None:

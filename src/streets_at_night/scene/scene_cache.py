@@ -14,7 +14,7 @@ Correctness rule (this repo's audit calls under-keyed caches its single biggest
 bug source): the key MUST include everything the content is a function of.
 Missing a field serves a stale scene silently. The key here covers the schema
 version, seed, region name, bounds, the ENU origin, the full lights/zones/
-buildings config subtrees (except buildings.reflectance), and the signatures
+buildings config subtrees (except car speeds and buildings.reflectance), and the signatures
 (size + mtime) of the OSM .gpkg files the scene was built from — so
 re-downloaded OSM data invalidates it too.
 """
@@ -41,7 +41,11 @@ from ..config.serde import dataclass_to_dict
 # v7: RoadSegment gained road_key; segments of one road share a fixture pick.
 # v8: Building gained zone_class (residential/commercial) for window styles.
 # v9: RoadSegment gained bridge_spans; streetlights and cars know their road.
-SCENE_CACHE_VERSION = 9
+# v10: cars placed on whole roads with Cowan M3 gaps; Scene gained traffic.
+# v11: wall lights on low commercial buildings; one lamp color per parking lot.
+# v12: streetlight pools have a road direction and offset; poles at intersections.
+# v13: synthetic houses line the roads; commercial zones gained properties.
+SCENE_CACHE_VERSION = 13
 
 # Keep at most this many scene pickles (each ~a few hundred MB) — newest kept,
 # older evicted — so tuning across many configs can't grow the cache unbounded.
@@ -79,13 +83,24 @@ def compute_scene_cache_key(
         ],
         # Origin is the only camera-derived quantity the content depends on.
         "origin": [round(origin_lat, 9), round(origin_lon, 9)],
-        "lights": dataclass_to_dict(config.lights),
+        "lights": _get_scene_lights(config),
         "zones": dataclass_to_dict(config.zones),
         "buildings": _get_scene_buildings(config),
         "osm": _osm_signatures(cache_dir),
     }
     blob = json.dumps(payload, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _get_scene_lights(config: SceneConfig) -> t.Optional[dict]:
+    """The [lights] config without car speeds, which only matter once cars drive."""
+    if config.lights is None:
+        return None
+    values = dataclass_to_dict(config.lights)
+    values["cars"] = {
+        key: value for key, value in values["cars"].items() if not key.startswith("speed_")
+    }
+    return values
 
 
 def _get_scene_buildings(config: SceneConfig) -> t.Optional[dict]:

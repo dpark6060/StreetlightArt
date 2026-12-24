@@ -13,6 +13,7 @@ from .light_source import LightSource, LightTag
 SIGN_CORE_SIZE_M: float = 0.5
 PARKING_CORE_SIZE_M: float = 0.3
 STOREFRONT_CORE_SIZE_M: float = 0.25
+WALL_CORE_SIZE_M: float = 0.25
 from ..config.schema import CommercialLightConfig
 
 
@@ -63,6 +64,8 @@ def create_parking_lot_light(
     config: CommercialLightConfig,
     rng: random.Random,
     pool: t.Optional[ColorPool] = None,
+    color: t.Optional[t.Tuple[int, int, int]] = None,
+    brightness: t.Optional[float] = None,
 ) -> LightSource:
     """Create a LightSource representing a parking lot pole light.
 
@@ -78,13 +81,19 @@ def create_parking_lot_light(
         pool (ColorPool, optional): Pre-built parking color pool. If None,
             one is created from config.parking_colors. Pass a shared
             instance when placing many parking lights in the same run.
+        color (tuple[int, int, int], optional): Lamp color shared by a lot.
+            If None, one is picked from the pool.
+        brightness (float, optional): Lamp brightness shared by a lot. If
+            None, one is drawn from the configured range.
 
     Returns:
         LightSource: Configured parking lot light.
     """
-    pool = pool if pool is not None else ColorPool(config.parking_colors.colors, rng)
-    color = pool.pick()
-    brightness = rng.uniform(config.parking_brightness_min, config.parking_brightness_max)
+    if color is None:
+        pool = pool if pool is not None else ColorPool(config.parking_colors.colors, rng)
+        color = pool.pick()
+    if brightness is None:
+        brightness = rng.uniform(config.parking_brightness_min, config.parking_brightness_max)
     return LightSource(
         position=position,
         color=color,
@@ -139,5 +148,41 @@ def create_storefront_light(
             config.storefront_illumination_radius,
             config.storefront_illumination_falloff,
             config.storefront_illumination_inner_fraction,
+        ),
+    )
+
+
+def create_wall_light(
+    position: np.ndarray,
+    color: t.Tuple[int, int, int],
+    brightness: float,
+    config: CommercialLightConfig,
+) -> LightSource:
+    """Create a LightSource for a fixture on the outside wall of a building.
+
+    A building's wall lights are one kind of fixture, so the caller picks the
+    color and brightness once per building.
+
+    Args:
+        position (np.ndarray): 3-element (x, y, z) ENU position in meters.
+        color (tuple[int, int, int]): The building's lamp color, sRGB 0-255.
+        brightness (float): The building's lamp brightness.
+        config (CommercialLightConfig): Glow and ground spill settings.
+
+    Returns:
+        LightSource: Configured wall light.
+    """
+    return LightSource(
+        position=position,
+        color=color,
+        brightness=brightness,
+        size=WALL_CORE_SIZE_M,
+        tag=LightTag("wall"),
+        glow_radius=config.wall_light_glow_radius,
+        illumination_intensity=config.wall_light_illumination_intensity,
+        illumination=ConeIllumination(
+            config.wall_light_illumination_radius,
+            config.wall_light_illumination_falloff,
+            config.wall_light_illumination_inner_fraction,
         ),
     )

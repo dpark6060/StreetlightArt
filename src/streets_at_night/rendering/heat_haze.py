@@ -37,56 +37,9 @@ import torch.nn.functional as F
 from ..camera.camera import Camera
 from ..config.schema import HeatHazeConfig, HeatHazeLayerConfig
 from ..models.terrain import Terrain
+from .phase_screen import HAZE_REFERENCE_WIDTH_PX, kolmogorov_screen_fft
 from .raycast import GroundHit, build_ground_gbuffer
 from .terrain_raycast import get_terrain_distances
-
-
-# ---------------------------------------------------------------------------
-# Phase-screen generation (pure-numpy FFT-filtered Von Karman noise)
-# ---------------------------------------------------------------------------
-
-
-def kolmogorov_screen_fft(
-    height: int,
-    width: int,
-    pixel_scale_m: float,
-    L0: float,
-    seed: int,
-) -> np.ndarray:
-    """Generate a Kolmogorov-spectrum phase screen via FFT-filtered noise.
-
-    Implements the Von Karman PSD (Kolmogorov with finite outer scale):
-        Phi_phi(k) = (k^2 + 1/L0^2)^(-11/6)
-    Filters complex white noise in Fourier space by sqrt(Phi_phi(k)) and
-    inverse-FFTs to a real-valued phase screen.
-
-    The classic Von Karman PSD carries a leading ``0.023 * r0^(-5/3)`` factor
-    (r0 = Fried parameter), but the caller renormalizes each screen to a target
-    std, so any uniform PSD scale — including that whole factor — cancels
-    exactly. Only the PSD *shape* (set by ``L0`` relative to ``pixel_scale_m``)
-    survives, so r0 is not a parameter here. Per-layer amplitude is set by the
-    layer ``weight`` at renormalization time.
-
-    Args:
-        height (int): Screen height in pixels.
-        width (int): Screen width in pixels.
-        pixel_scale_m (float): Meters per pixel in the atmospheric phase plane.
-        L0 (float): Outer scale (m). The largest eddy size; eddy size in the
-            output image is approximately L0 / pixel_scale_m pixels.
-        seed (int): RNG seed for reproducibility.
-
-    Returns:
-        np.ndarray: (H, W) float32 phase screen.
-    """
-    rng = np.random.default_rng(seed)
-    fy = np.fft.fftfreq(height, d=pixel_scale_m)[:, None]
-    fx = np.fft.fftfreq(width, d=pixel_scale_m)[None, :]
-    k2 = (2 * np.pi * fx) ** 2 + (2 * np.pi * fy) ** 2
-    psd = (k2 + (1.0 / L0) ** 2) ** (-11.0 / 6.0)
-    psd[0, 0] = 0.0
-    noise = rng.standard_normal((height, width)) + 1j * rng.standard_normal((height, width))
-    field_F = noise * np.sqrt(psd) * np.sqrt(height * width) * pixel_scale_m
-    return np.fft.ifft2(field_F).real.astype(np.float32)
 
 
 # ---------------------------------------------------------------------------
@@ -153,23 +106,25 @@ def build_distance_scale(
     depth: np.ndarray,
     max_distance_m: float,
     exponent: float,
+    start_distance_m: float = 0.0,
 ) -> np.ndarray:
     """Convert a depth map into a per-pixel distortion-strength multiplier.
 
-    Returns ``(clip(depth / max_distance_m, 0, 1)) ** exponent``. The result
-    is in [0, 1]: 0 for pixels at the camera, 1 for pixels at or beyond
-    ``max_distance_m``. The exponent shapes the falloff (>1 sharpens the
-    near-camera attenuation; <1 flattens it).
+    The result is in [0, 1]: 0 up to ``start_distance_m``, 1 at or beyond
+    ``max_distance_m``, and the share of the way between them raised to
+    ``exponent`` (>1 sharpens the near-camera attenuation; <1 flattens it).
 
     Args:
         depth (np.ndarray): (H, W) depth in meters.
         max_distance_m (float): Distance at which the scale reaches 1.0.
         exponent (float): Falloff steepness.
+        start_distance_m (float): Distance up to which the scale is 0.
 
     Returns:
         np.ndarray: (H, W) float32 in [0, 1].
     """
-    norm = np.clip(depth / max_distance_m, 0.0, 1.0)
+    span = max(max_distance_m - start_distance_m, 1.0)
+    norm = np.clip((depth - start_distance_m) / span, 0.0, 1.0)
     return (norm ** exponent).astype(np.float32)
 
 
@@ -499,11 +454,6 @@ class TorchWarper:
 # HeatHaze — top-level orchestrator
 # ---------------------------------------------------------------------------
 
-# All pixel-space config values (amplitude_px, wind_*_pxs, pixel_scale_m) are
-# defined at this reference width.  HeatHaze scales them to the actual output
-# width so that the shimmer looks identical regardless of render resolution.
-_REFERENCE_WIDTH_PX = 1920
-
 
 class HeatHaze:
     """Top-level heat haze pipeline used by preview and animate flows.
@@ -530,7 +480,7 @@ class HeatHaze:
         """Allocate phase screens and the torch warper.
 
         All pixel-space config values (``amplitude_px``, ``wind_*_pxs``,
-        ``pixel_scale_m``) are defined at ``_REFERENCE_WIDTH_PX`` (1920 px).
+        ``pixel_scale_m``) are defined at ``HAZE_REFERENCE_WIDTH_PX`` (1920 px).
         They are rescaled here so the shimmer looks identical at any output
         resolution:
 
@@ -549,14 +499,14 @@ class HeatHaze:
         self._width = int(width)
         self._height = int(height)
 
-        res_scale = self._width / _REFERENCE_WIDTH_PX
+        res_scale = self._width / HAZE_REFERENCE_WIDTH_PX
         scaled_layers = [
             HeatHazeLayerConfig(
                 L0=lc.L0,
                 pixel_scale_m=lc.pixel_scale_m / res_scale,
                 weight=lc.weight,
-                wind_x_pxs=lc.wind_x_pxs * res_scale,
-                wind_y_pxs=lc.wind_y_pxs * res_scale,
+                wind_x_pxs=lc.wind_x_pxs * res_scale * config.speed,
+                wind_y_pxs=lc.wind_y_pxs * res_scale * config.speed,
             )
             for lc in config.layers
         ]
@@ -607,6 +557,7 @@ class HeatHaze:
         """
         self._distance_scale = build_distance_scale(
             depth, self._config.max_distance_m, self._config.distance_exponent,
+            self._config.start_distance_m,
         )
 
     def apply(self, t: float) -> np.ndarray:

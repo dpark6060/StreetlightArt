@@ -19,9 +19,10 @@ from .defaults import DEFAULTS
 
 # Top-level keys that describe where and how a city is framed. Everything
 # else (lights, atmosphere, grade, buildings, roads, zones, ...) is the look.
-# Terrain is the place's: the camera altitude is framed against it.
+# Terrain is the place's: the camera altitude is framed against it. So is the
+# skyline: not every city has 3D models.
 PLACE_KEYS: t.FrozenSet[str] = frozenset(
-    {"look", "region_name", "bounds", "camera", "devmode", "seed", "terrain"}
+    {"look", "region_name", "bounds", "camera", "devmode", "seed", "terrain", "skyline"}
 )
 
 LOOK_KEY: str = "look"
@@ -47,19 +48,35 @@ def deep_merge(base: dict, override: dict) -> None:
             base[key] = value
 
 
+def _convert_car_spacing(data: dict) -> None:
+    """Turn old car spacing ranges into cars per km, in place.
+
+    Configs used to hold ``density_<class>_min``/``_max``: meters between cars.
+    Done per file, before merging, so whichever file set the traffic still does.
+    """
+    cars = data.get("lights", {}).get("cars", {})
+    for low_key in [key for key in cars if key.startswith("density_") and key.endswith("_min")]:
+        key = low_key.removesuffix("_min")
+        low = cars.pop(low_key)
+        high = cars.pop(f"{key}_max", low)
+        cars.setdefault(key, round(2000.0 / (low + high), 1))
+
+
 def read_toml(path: Path) -> dict:
-    """Read a TOML file, or return {} if it does not exist.
+    """Read a TOML config file, or return {} if it does not exist.
 
     Args:
         path (Path): TOML file path.
 
     Returns:
-        dict: Parsed TOML.
+        dict: Parsed TOML, with old car spacings converted.
     """
     if not path.exists():
         return {}
     with open(path, "rb") as fh:
-        return tomllib.load(fh)
+        data = tomllib.load(fh)
+    _convert_car_spacing(data)
+    return data
 
 
 def look_path_for(place_path: Path, look: str) -> Path:

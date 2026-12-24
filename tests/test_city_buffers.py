@@ -32,6 +32,7 @@ from streets_at_night.models.road_segment import RoadSegment
 from streets_at_night.models.road_types import RoadType
 from streets_at_night.models.terrain import Terrain
 from streets_at_night.models.zones import DarkZone
+from streets_at_night.placement.roof_tiers import extrude
 from streets_at_night.rendering.building_pass import get_window_glow_px
 from streets_at_night.rendering.render_utils import compute_focal_length
 
@@ -61,6 +62,20 @@ def camera() -> Camera:
     return Camera(
         position=np.array([0.0, -800.0, 500.0]), target=np.array([0.0, 0.0, 0.0]),
         fov_deg=60.0, aspect_ratio=16 / 9, near=1.0, far=5000.0,
+    )
+
+
+@pytest.fixture
+def tower() -> Building:
+    """A 10 x 10 m building at x 50..60 with a mesh: a 20 m tower on half of a 6 m podium."""
+    footprint = np.array([[50.0, 0.0], [60.0, 0.0], [60.0, 10.0], [50.0, 10.0]])
+    mesh = np.concatenate([
+        extrude(Polygon(footprint), 6.0),
+        extrude(Polygon([(50, 0.5), (55, 0.5), (55, 9.5), (50, 9.5)]), 20.0),
+    ])
+    return Building(
+        footprint=footprint, height=20.0, building_kind="office", window_seed=5,
+        zone_class="commercial", mesh=mesh,
     )
 
 
@@ -216,6 +231,57 @@ def test_build_city_geometry_roof_at_building_height(scene, config, flat):
     np.testing.assert_allclose(roofs[:, 6:8], [[5.0, 5.0]] * 6)
 
 
+def test_build_city_geometry_mesh_and_box_share_the_arrays(scene, config, flat, tower):
+    """Meshes and boxes in any order: walls name their building's place in the scene."""
+    # Arrange
+    scene.buildings = [tower, *scene.buildings]
+
+    # Act
+    geometry = build_city_geometry(scene, config, flat)
+
+    # Assert: the box's 4 walls, then the tower's (two west walls share a plane)
+    owners = geometry.walls[:, 4].view(np.uint32)
+    assert owners.tolist() == [1] * 4 + [0] * 7
+    walls = geometry.wall_vertices["wall"]
+    assert set(walls.tolist()) == set(range(11))
+    np.testing.assert_allclose(geometry.building_points, [[55, 5, 0], [5, 5, 0]])
+    assert len(geometry.building_keys.seed) == 2
+
+
+def test_build_city_geometry_mesh_walls_run_along_their_wall(scene, config, flat, tower):
+    """Every corner is as far along its wall as its record's length allows, on both ends."""
+    # Arrange
+    scene.buildings = [tower]
+
+    # Act
+    geometry = build_city_geometry(scene, config, flat)
+
+    # Assert
+    vertices, walls = geometry.wall_vertices, geometry.walls
+    for index, wall in enumerate(walls):
+        u = vertices["u"][vertices["wall"] == index]
+        assert u.min() == pytest.approx(0.0, abs=1e-4)
+        assert u.max() == pytest.approx(wall[3], abs=1e-4)
+    # The normals point away from the building: south, east, north and west walls.
+    angles = np.round(np.degrees(walls[:, 6])) % 360
+    assert set(angles.tolist()) == {0.0, 90.0, 180.0, 270.0}
+
+
+def test_build_city_geometry_mesh_stands_on_lowest_ground(scene, config, slope, tower):
+    # Arrange
+    scene.buildings = [tower]
+
+    # Act: ground runs 150..160 m under it
+    geometry = build_city_geometry(scene, config, slope)
+
+    # Assert
+    np.testing.assert_allclose(geometry.walls[:, 10], 150.0)
+    assert set(np.unique(geometry.roofs[:, 2])) == {156.0, 170.0}
+    z = geometry.wall_vertices["pos"][:, 2]
+    assert z.min() == pytest.approx(150.0 - WALL_SINK_M)
+    assert z.max() == pytest.approx(170.0)
+
+
 def test_build_city_geometry_building_stands_on_lowest_ground(scene, config, slope):
     """On a slope the building's base is its lowest corner, so no wall floats."""
     # Act — the footprint spans x 0..10, so ground runs 100..110 m under it
@@ -309,9 +375,19 @@ def test_pack_city_frame_reference_width_keeps_horizon_band_share_of_frame(confi
     np.testing.assert_array_equal(np.delete(matched, -14), np.delete(plain, -14))
 
 
-def test_build_stars_above_horizon_and_reproducible(config, camera):
+def test_build_stars_horizon_above_the_view_draws_none(config, camera):
+    config.stars.stars_enabled = True
+
+    assert len(build_stars(camera, 640, 360, config)) == 0
+
+
+def test_build_stars_above_horizon_and_reproducible(config):
     # Arrange
     config.stars.stars_enabled = True
+    camera = Camera(
+        position=np.array([0.0, -800.0, 500.0]), target=np.array([0.0, 0.0, 500.0]),
+        fov_deg=60.0, aspect_ratio=16 / 9, near=1.0, far=5000.0,
+    )
 
     # Act
     a = build_stars(camera, 640, 360, config)

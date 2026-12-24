@@ -516,6 +516,7 @@ def _fill_ground(
     """
     if horizon_y >= height:
         return
+    horizon_y = max(horizon_y, 0)
     backend.draw_polygon(
         [(0, horizon_y), (width - 1, horizon_y), (width - 1, height - 1), (0, height - 1)],
         _GROUND_COLOR,

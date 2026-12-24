@@ -1,5 +1,18 @@
 # Config Log
 
+## 2026-12-24
+
+* **Update** (uncommitted): `[skyline]` gained `min_height_m`, default 30, so places with the skyline on now shape only tall buildings.
+
+## 2026-12-23
+
+* **Creation** (uncommitted): `[skyline]` (a place key) and `[cyberpunk]` (in the look, `config/vibe_schema.py`; since split into `[vaporwave]` and `[cyberpunk]`). Rochester has the skyline on; the San Bernardino files don't.
+* **Update** (uncommitted): `[lights.commercial]` gained `parking_by_property`, `parking_share`, `parking_lot_size_*`, `parking_ring_share`, `parking_leftover_*`, `parking_yard_spacing_*`. `looks/night_v2.toml` turns it on and widens the pole spacing from 30-36 m to 24-42 m. `[zones.house] setback` is now used.
+* **Update** (uncommitted): `looks/night_v2.toml`: `road_stretch` 1.3 (highway, ramp), 1.5 (major road, collector), 1.6 (residential); residential poles at intersections with a 1.6 boost, spacing 50-70 m, beam 155 deg.
+* **Update** (uncommitted): `looks/night_v2.toml` re-tuned against the December plane photos in `reference_photos/`: taillights 0.76-0.77 to 0.15-0.25; headlight beams 22 m x 43 deg to 30 m x 18 deg, intensity 0.6 to 1.0; highway poles 12-15 m to 18-20 m, spacing 40-60 to 40-48 m; major road poles 8-10 to 10-12 m, spacing 35-50 to 32-42 m; residential poles to 7-9 m with softer, stronger pools and smaller lamp glow; lot poles 8-12 to 11-14 m, grid 40-45 to 30-36 m, intensity 1.8 to 1.1; colored signs from 65% to about 18%. Highway pole height is above real poles on purpose: the pool model has no wide-throw lens, so height is what evens out the road.
+* **Update** (uncommitted): `scene_config_NewDevmode_Rochester.toml` uses `looks/night_v2.toml`, at the user's request, so both cities share every light setting. No shipped place file uses `looks/night.toml` now.
+* **Update** (uncommitted): `[lights.cars]` has `density_`, `min_gap_`, `platoon_` and `speed_<class>`; the old `density_<class>_min`/`_max` spacings convert to cars per km in `layers.read_toml`, per file, so a place's new value beats its look's old one. `[heat_haze]` gained `start_distance_m` and `speed`. Tests: `test_config_layers.py`.
+
 ## 2026-12-22
 
 * **Creation** (uncommitted): `[buildings] reflectance`, 0 to 1, default 0.4, so configs without the key change look. Left out of the scene cache key; existing cached scenes still load.

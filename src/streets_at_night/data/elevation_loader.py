@@ -12,6 +12,7 @@ resampled grid under ``<cache_dir>/terrain/``, so a place downloads once.
 
 import hashlib
 import io
+import logging
 import math
 import urllib.request
 from pathlib import Path
@@ -21,6 +22,8 @@ from PIL import Image
 
 from ..camera.coordinates import CoordinateTransformer
 
+log = logging.getLogger(__name__)
+
 TILE_URL: str = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 _TILE_PX: int = 256
 _MAX_ZOOM: int = 15
@@ -29,7 +32,25 @@ _EQUATOR_M: float = 40075016.686
 _USER_AGENT: str = "streets-at-night"
 _TIMEOUT_S: float = 30.0
 # Bump when the resampling changes, so cached grids are rebuilt.
-_GRID_VERSION: int = 1
+_GRID_VERSION: int = 3
+# The tiles hold bad pixels, and nothing marks them. Some are holes up to 14 km
+# deep, single or in small clumps: below sea level by this much, and as far again
+# below the middle height of the pixels around them. A real sea floor is smooth
+# enough to pass.
+_HOLE_DEPTH_M: float = 50.0
+# Others are streaks one or two pixels thin, up or down. A pixel is part of one
+# when it leaves the ground beside it by at least _MIN_SPIKE_M, and either by more
+# than this many times its own width (a 63 degree slope on both sides, which no
+# mountain in the tested cities has) or by this many times the relief around it.
+_MIN_SPIKE_M: float = 50.0
+_SPIKE_SLOPE: float = 2.0
+_SPIKE_RELIEF: float = 4.0
+# Bad pixels take the middle height of a window this wide. An average would only
+# smear a 10 km spike over its neighbors.
+_WINDOW_PX: int = 9
+_PIXELS_AT_ONCE: int = 50_000
+# Ground above sea level steeper than this is reported: it is probably still bad.
+_ODD_SLOPE: float = 3.0
 
 
 def load_elevation_grid(
@@ -63,7 +84,13 @@ def load_elevation_grid(
         range(tile_y0, int(py.max()) // _TILE_PX + 1),
         zoom, cache_dir,
     )
-    heights = sample_bilinear(mosaic, px - tile_x0 * _TILE_PX, py - tile_y0 * _TILE_PX)
+    pixel_m = _EQUATOR_M * math.cos(math.radians(float(np.mean(lats)))) / _TILE_PX / 2**zoom
+    repaired = repair(mosaic, pixel_m)
+    heights = sample_bilinear(repaired, px - tile_x0 * _TILE_PX, py - tile_y0 * _TILE_PX)
+    count = int((repaired != mosaic).sum())
+    if count:
+        log.warning("Elevation: repaired %d bad points in the downloaded data.", count)
+    _report_odd_ground(heights, float(xs[1] - xs[0]), lats, lons)
     grid_path.parent.mkdir(parents=True, exist_ok=True)
     np.save(grid_path, heights)
     return heights
@@ -94,6 +121,84 @@ def decode_terrarium(rgb: np.ndarray) -> np.ndarray:
     """Heights in meters from a Terrarium tile's (H, W, 3) uint8 pixels."""
     rgb = rgb.astype(np.float32)
     return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
+
+
+def repair(heights: np.ndarray, pixel_m: float) -> np.ndarray:
+    """Replace bad pixels with the middle height of the pixels around them.
+
+    Args:
+        heights: (H, W) meters above sea level.
+        pixel_m: Width of a pixel in meters.
+
+    Returns:
+        A (H, W) copy without holes, spikes and thin pits.
+    """
+    deep = np.nonzero(heights < -_HOLE_DEPTH_M)
+    middle, _ = _get_surroundings(heights, deep)
+    is_hole = heights[deep] < middle - _HOLE_DEPTH_M
+    filled = heights.copy()
+    filled[deep] = np.where(is_hole, middle, heights[deep])
+
+    # What sticks out of the ground, or into it, by less than three pixels' width.
+    off = np.maximum(
+        filled - _spread(_spread(filled, np.minimum), np.maximum),
+        _spread(_spread(filled, np.maximum), np.minimum) - filled)
+    odd = np.nonzero(off > _MIN_SPIKE_M)
+    middle, relief = _get_surroundings(filled, odd)
+    is_bad = (off[odd] > _SPIKE_SLOPE * pixel_m) | (off[odd] > _SPIKE_RELIEF * relief)
+    bad = np.zeros(heights.shape, dtype=bool)
+    bad[odd] = is_bad
+    # The faint ends of a streak go with it.
+    ends = _spread(_spread(bad, np.maximum), np.maximum) & (off > _MIN_SPIKE_M / 4.0)
+    at = np.nonzero(bad | ends)
+    filled[at] = _get_surroundings(filled, at)[0]
+    return filled
+
+
+def _spread(values: np.ndarray, pick: np.ufunc) -> np.ndarray:
+    """The smallest or largest (``pick``) of each pixel and its eight neighbors."""
+    for axis in (0, 1):
+        lines = np.moveaxis(values, axis, 0)
+        out = lines.copy()
+        pick(out[1:], lines[:-1], out=out[1:])
+        pick(out[:-1], lines[1:], out=out[:-1])
+        values = np.moveaxis(out, 0, axis)
+    return values
+
+
+def _get_surroundings(
+    heights: np.ndarray, at: tuple[np.ndarray, np.ndarray]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Middle height and relief (between the quartiles) of the window around pixels.
+
+    Args:
+        heights: (H, W) meters.
+        at: Rows and columns of N pixels.
+
+    Returns:
+        ((N,) middle heights, (N,) reliefs) in meters.
+    """
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(heights, _WINDOW_PX // 2, mode="edge"), (_WINDOW_PX, _WINDOW_PX))
+    quartiles = np.zeros((3, len(at[0])), dtype=heights.dtype)
+    for start in range(0, len(at[0]), _PIXELS_AT_ONCE):
+        run = slice(start, start + _PIXELS_AT_ONCE)
+        quartiles[:, run] = np.percentile(windows[at[0][run], at[1][run]], (25, 50, 75), axis=(1, 2))
+    return quartiles[1], quartiles[2] - quartiles[0]
+
+
+def _report_odd_ground(
+    heights: np.ndarray, spacing: float, lats: np.ndarray, lons: np.ndarray
+) -> None:
+    """Warn about ground too steep to be real. Cliffs under the sea are left out."""
+    low, high = _spread(heights, np.minimum), _spread(heights, np.maximum)
+    rise = np.where(low > 0.0, high - low, 0.0)
+    count = int((rise > 2.0 * _ODD_SLOPE * spacing).sum())
+    if count:
+        worst = np.unravel_index(rise.argmax(), rise.shape)
+        log.warning(
+            "Elevation: %d points still look wrong, the worst at %.4f, %.4f.",
+            count, lats[worst], lons[worst])
 
 
 def sample_bilinear(image: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:

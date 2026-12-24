@@ -1,9 +1,10 @@
 """Studio's settings menus: every panel, where it sits, and how it draws.
 
 Hand-written sections (``studio_spec``) become one menu item each, nested as
-``category > group > title`` (e.g. Streetlights > Highway > Pool 0). Terrain
-and window settings are inspector panels: ``Ground > Terrain``, and under
-``Buildings > Windows`` one per style in the config. Rebuilt every frame from the working config, so panels always edit
+``category > group > title`` (e.g. Streetlights > Highway > Pool 0). Terrain,
+skyline and window settings are inspector panels: ``Ground > Terrain``,
+``Buildings > Skyline``, and under ``Buildings > Windows`` one per style in the
+config. Rebuilt every frame from the working config, so panels always edit
 the live objects.
 """
 
@@ -11,11 +12,18 @@ import functools
 
 from imgui_bundle import imgui
 
-from ..config.schema import SceneConfig, TerrainConfig, WindowConfig, WindowStyle
+from ..config.schema import (
+    SceneConfig,
+    SkylineConfig,
+    TerrainConfig,
+    WindowConfig,
+    WindowStyle,
+)
 from .studio_controls import draw_field, revert_section
 from .studio_spec import Section, build_sections
 from .ui.registry import PanelEntry, entries_for_dict, inspector_entry
 
+BUILDINGS_MENU: tuple[str, ...] = ("Buildings",)
 WINDOWS_MENU: tuple[str, ...] = ("Buildings", "Windows")
 GROUND_MENU: tuple[str, ...] = ("Ground",)
 
@@ -28,7 +36,7 @@ def get_studio_entries(config: SceneConfig) -> list[PanelEntry]:
 
     Returns:
         Section panels in ``build_sections`` order, the terrain panel, then the
-        window panels (when the config has buildings and windows).
+        skyline and window panels (when the config has buildings and windows).
     """
     entries = [
         *[_get_section_entry(section) for section in build_sections(config)],
@@ -38,6 +46,7 @@ def get_studio_entries(config: SceneConfig) -> list[PanelEntry]:
         return entries
     return [
         *entries,
+        inspector_entry(BUILDINGS_MENU, "Skyline", _get_skyline),
         inspector_entry(WINDOWS_MENU, "All buildings", _get_windows),
         *entries_for_dict(WINDOWS_MENU, _get_window_styles, config),
     ]
@@ -84,6 +93,11 @@ def _revert_section(section: Section, config: SceneConfig, saved: SceneConfig) -
 def _get_terrain(config: SceneConfig) -> TerrainConfig:
     """The terrain settings."""
     return config.terrain
+
+
+def _get_skyline(config: SceneConfig) -> SkylineConfig:
+    """The real 3D buildings' settings."""
+    return config.skyline
 
 
 def _get_windows(config: SceneConfig) -> WindowConfig:

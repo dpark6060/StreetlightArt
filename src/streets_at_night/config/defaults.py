@@ -4,6 +4,11 @@ These defaults are used as the base layer when loading a config file.
 The user's TOML only needs to override values they want to change.
 """
 
+from dataclasses import asdict
+
+from .vibe_schema import build_cyberpunk
+
+
 DEFAULTS: dict = {
     "camera": {
         "lat": 34.234880959491356,
@@ -402,20 +407,34 @@ DEFAULTS: dict = {
             "headlight_brightness_max": 0.9,
             "taillight_brightness_min": 0.3,
             "taillight_brightness_max": 0.5,
-            # Spacing between cars in meters (min/max per road type)
-            "density_highway_min": 25.0,
-            "density_highway_max": 50.0,
-            # Ramps carry far less traffic than the mainline.
-            "density_ramp_min": 120.0,
-            "density_ramp_max": 300.0,
-            "density_major_min": 40.0,
-            "density_major_max": 80.0,
-            "density_collector_min": 80.0,
-            "density_collector_max": 150.0,
-            "density_residential_min": 150.0,
-            "density_residential_max": 400.0,
-            "density_service_min": 300.0,
-            "density_service_max": 800.0,
+            # Cars per km of road, both directions together. Ramps carry far less than the mainline.
+            "density_highway": 26.7,
+            "density_ramp": 4.8,
+            "density_major": 16.7,
+            "density_collector": 8.7,
+            "density_residential": 3.6,
+            "density_service": 1.8,
+            # Smallest distance between two cars in a lane, in meters.
+            "min_gap_highway": 30.0,
+            "min_gap_ramp": 20.0,
+            "min_gap_major": 15.0,
+            "min_gap_collector": 12.0,
+            "min_gap_residential": 10.0,
+            "min_gap_service": 8.0,
+            # Share of cars following the one ahead at the smallest distance.
+            "platoon_highway": 0.3,
+            "platoon_ramp": 0.1,
+            "platoon_major": 0.5,
+            "platoon_collector": 0.3,
+            "platoon_residential": 0.0,
+            "platoon_service": 0.0,
+            # Driving speed in m/s (Studio only).
+            "speed_highway": 29.0,
+            "speed_ramp": 18.0,
+            "speed_major": 18.0,
+            "speed_collector": 13.0,
+            "speed_residential": 11.0,
+            "speed_service": 5.0,
             "headlight_glow_radius": 8.0,
             "headlight_illumination_intensity": 0.6,
             "headlight_illumination_falloff": 1.5,
@@ -471,6 +490,16 @@ DEFAULTS: dict = {
             "parking_illumination_intensity": 0.8,
             "parking_grid_spacing_min": 40.0,
             "parking_grid_spacing_max": 45.0,
+            "parking_by_property": False,
+            "parking_share": 0.85,
+            "parking_lot_size_min": 0.8,
+            "parking_lot_size_max": 2.5,
+            "parking_ring_share": 0.3,
+            "parking_leftover_dark": 0.5,
+            "parking_leftover_yard": 0.25,
+            "parking_leftover_driveway": 0.25,
+            "parking_yard_spacing_min": 60.0,
+            "parking_yard_spacing_max": 110.0,
             # Storefront: 60% warm white, 25% warm yellow, 15% fluorescent
             "storefront_colors": {
                 "colors": [
@@ -488,6 +517,29 @@ DEFAULTS: dict = {
             "storefront_illumination_inner_fraction": 0.0,
             "storefront_spacing_min": 5.0,
             "storefront_spacing_max": 8.0,
+            # Wall lights around low commercial buildings: warm white 45%,
+            # neutral 35%, cool white 20%. One color per building.
+            "wall_light_colors": {
+                "colors": [
+                    ("#FFE9C4", 0.45),
+                    ("#FFF6E6", 0.35),
+                    ("#E8F1FF", 0.20),
+                ]
+            },
+            "wall_light_brightness_min": 0.5,
+            "wall_light_brightness_max": 0.8,
+            "wall_light_glow_radius": 1.5,
+            "wall_light_height_min": 3.0,
+            "wall_light_height_max": 5.0,
+            "wall_light_illumination_radius": 9.0,
+            "wall_light_illumination_intensity": 0.8,
+            "wall_light_illumination_falloff": 1.5,
+            "wall_light_illumination_inner_fraction": 0.0,
+            "wall_light_spacing_min": 12.0,
+            "wall_light_spacing_max": 20.0,
+            "wall_light_share": 0.8,
+            "wall_light_max_building_height": 12.0,
+            "wall_light_min_building_area": 300.0,
         },
         "illumination": {
             "knee_start": 1.5,
@@ -526,6 +578,15 @@ DEFAULTS: dict = {
         "enabled": False,
         "vertical_exaggeration": 1.0,
     },
+    # Real 3D buildings around the view's center (GPU renderer only).
+    # Its values differ from NeonConfig's own, which a file that sets only a few would get.
+    "cyberpunk": asdict(build_cyberpunk()),
+    "skyline": {
+        "enabled": False,
+        "min_height_m": 30.0,
+        "radius_km": 3.0,
+        "lidar": True,
+    },
     "stars": {
         "stars_enabled": False,
         "count": 200,
@@ -537,9 +598,11 @@ DEFAULTS: dict = {
     "heat_haze": {
         "enabled": True,
         "amplitude_px": 0.5,
+        "start_distance_m": 0.0,
         "max_distance_m": 20000.0,
         "distance_exponent": 1.5,
         "sky_distance_factor": 0.5,
+        "speed": 1.0,
         "seed": 42,
         "screen_width_px": 2048,
         "screen_height_px": 4096,

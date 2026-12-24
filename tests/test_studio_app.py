@@ -17,9 +17,12 @@ from imgui_bundle import imgui
 
 from streets_at_night.camera.camera import Camera
 from streets_at_night.config.ui_meta import GEOMETRY, LIGHTS
+from streets_at_night.gpu.skyline_loader import SkylineLoader
 from streets_at_night.gpu.studio_app import StudioApp
 from streets_at_night.gpu.ui.popouts import PopoutManager
+from streets_at_night.gpu.vibes import SONG_PATHS
 from streets_at_night.models.terrain import Terrain
+from streets_at_night.scene.traffic import get_speeds
 
 _MODULE = "streets_at_night.gpu.studio_app"
 # Physical size of the stand-in window.
@@ -60,9 +63,17 @@ def mock_load_terrain():
 
 
 @pytest.fixture
+def mock_song():
+    """Patch the song player so no test makes a sound."""
+    with mock.patch(f"{_MODULE}.SongPlayer", autospec=True) as mock_class:
+        mock_class.return_value.start.return_value = ""
+        yield mock_class.return_value
+
+
+@pytest.fixture
 def build_app(
     press_command_key, default_scene_config, tmp_path, monkeypatch, mock_view,
-    mock_write_config, mock_save_file, mock_load_terrain,
+    mock_write_config, mock_save_file, mock_load_terrain, mock_song,
 ) -> t.Callable[[Path | None], StudioApp]:
     """A function that builds a Studio app with no window or GPU, exporting at "low".
 
@@ -172,14 +183,31 @@ def _click_view_item(app: StudioApp, label: str) -> None:
         label: The clicked item's label.
     """
 
-    def click(item: str, shortcut: str | None = None, selected: bool = False) -> bool:
-        """Report a click on the chosen item only."""
-        return item == label
+    def click(
+        item: str, shortcut: str | None = None, selected: bool = False, enabled: bool = True
+    ) -> bool:
+        """Report a click on the chosen item only, as ImGui does when it is enabled."""
+        return enabled and item == label
 
     with mock.patch(f"{_MODULE}.imgui", autospec=True) as mock_imgui:
         mock_imgui.begin_menu.return_value = True
         mock_imgui.menu_item_simple.side_effect = click
-        app._draw_view_menu()
+        app._draw_view_menu([])
+
+
+def _click_vibe_switch(app: StudioApp, name: str = "cyberpunk") -> None:
+    """Draw a vibe's panel with its On switch clicked.
+
+    Args:
+        app: The app under test.
+        name: The vibe.
+    """
+    with (
+        mock.patch(f"{_MODULE}.imgui", autospec=True) as mock_imgui,
+        mock.patch(f"{_MODULE}.draw_inspector", autospec=True, return_value=[]),
+    ):
+        mock_imgui.checkbox.return_value = (True, True)
+        app._draw_vibe_panel(name, app._config)
 
 
 def test_draw_ui_menus_show_shortcut_beside_each_file_and_edit_item(app):
@@ -276,7 +304,9 @@ def test_draw_ui_cmd_e_exports_current_view_at_quality_preset_size(
     _run_frame(app)
 
     # Assert
-    mock_view.render_image.assert_called_once_with(mock.ANY, (preset.width, preset.height))
+    mock_view.render_image.assert_called_once_with(
+        mock.ANY, (preset.width, preset.height), vibe=None
+    )
     assert len(list((tmp_path / "output").glob("*_studio_*.png"))) == 1
 
 
@@ -386,7 +416,7 @@ def test_draw_frame_by_default_draws_lights_sized_for_the_window(app, mock_view)
     app._draw_frame()
 
     # Assert
-    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, None)
+    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, None, None, None, None)
 
 
 def test_draw_frame_with_match_export_picked_draws_at_export_brightness(
@@ -401,7 +431,9 @@ def test_draw_frame_with_match_export_picked_draws_at_export_brightness(
 
     # Assert
     export_width = default_scene_config.quality_presets["low"].width
-    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, export_width)
+    mock_view.draw.assert_called_once_with(
+        mock.ANY, mock.ANY, _WINDOW, False, export_width, None, None, None
+    )
 
 
 def test_draw_frame_with_match_export_picked_twice_is_off_again(app, mock_view):
@@ -413,7 +445,7 @@ def test_draw_frame_with_match_export_picked_twice_is_off_again(app, mock_view):
     app._draw_frame()
 
     # Assert
-    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, None)
+    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, None, None, None, None)
 
 
 def test_match_export_toggle_is_not_a_config_change_or_an_undo_step(
@@ -429,3 +461,176 @@ def test_match_export_toggle_is_not_a_config_change_or_an_undo_step(
     # Assert
     assert default_scene_config == before
     assert _get_menus(app)["Edit"] == [("Undo", "Cmd+Z", False)]
+
+
+def test_draw_frame_with_shimmer_picked_runs_the_shimmer_clock(app, mock_view):
+    # Arrange
+    _click_view_item(app, "Shimmer")
+
+    # Act
+    app._draw_frame()
+    app._draw_frame()
+
+    # Assert
+    first, second = [call.args[5] for call in mock_view.draw.call_args_list]
+    assert 0.0 <= first < second
+
+
+def test_shimmer_item_without_haze_settings_does_nothing(app, mock_view, default_scene_config):
+    # Arrange
+    default_scene_config.heat_haze = None
+    _click_view_item(app, "Shimmer")
+
+    # Act
+    app._draw_frame()
+
+    # Assert
+    assert mock_view.draw.call_args.args[5] is None
+
+
+def test_draw_frame_parks_the_cars_by_default(app, mock_view):
+    # Act
+    app._draw_frame()
+
+    # Assert
+    assert mock_view.draw.call_args.args[6] is None
+
+
+def test_moving_cars_start_where_placed_and_drive_at_their_speeds(app, mock_view):
+    # Arrange
+    _click_view_item(app, "Moving cars")
+    speeds = get_speeds(app._config.lights.cars)
+
+    # Act
+    with mock.patch(f"{_MODULE}.time.perf_counter", side_effect=[10.0, 10.02, 99.0]):
+        app._last_drive_time = 10.0
+        start, soon, stalled = [app._drive_cars() for _ in range(3)]
+
+    # Assert: a long stall counts as a tenth of a second
+    np.testing.assert_allclose(start, 0.0)
+    np.testing.assert_allclose(soon, 0.02 * speeds)
+    np.testing.assert_allclose(stalled, 0.12 * speeds)
+
+
+def test_moving_cars_picked_twice_parks_them_again(app, mock_view):
+    # Arrange
+    _click_view_item(app, "Moving cars")
+    _click_view_item(app, "Moving cars")
+
+    # Act
+    app._draw_frame()
+
+    # Assert
+    assert mock_view.draw.call_args.args[6] is None
+
+
+def test_cyberpunk_switched_on_changes_the_view_and_export_and_plays_the_song(
+    app, mock_view, mock_song
+):
+    # Arrange
+    _click_vibe_switch(app)
+
+    # Act
+    app._draw_frame()
+    app._export()
+
+    # Assert
+    assert mock_view.draw.call_args.args[7] is app._config.cyberpunk
+    assert mock_view.render_image.call_args.kwargs["vibe"] is app._config.cyberpunk
+    mock_song.start.assert_called_once_with(SONG_PATHS["cyberpunk"])
+    mock_song.stop.assert_not_called()
+
+
+def test_cyberpunk_switched_twice_is_off_and_silent(app, mock_view, mock_song):
+    # Arrange
+    _click_vibe_switch(app)
+    _click_vibe_switch(app)
+
+    # Act
+    app._draw_frame()
+
+    # Assert
+    assert mock_view.draw.call_args.args[7] is None
+    mock_song.stop.assert_called_once_with()
+
+
+def test_cyberpunk_without_the_song_still_shows_and_says_why(app, mock_song):
+    # Arrange
+    mock_song.start.return_value = "no song at x.mp3"
+
+    # Act
+    _click_vibe_switch(app)
+
+    # Assert
+    assert app._get_vibe() is app._config.cyberpunk
+    assert "no song at x.mp3" in app._status
+
+
+def test_one_vibe_replaces_the_other(app, mock_song):
+    # Arrange
+    _click_vibe_switch(app, "vaporwave")
+
+    # Act
+    _click_vibe_switch(app, "cyberpunk")
+
+    # Assert
+    assert app._get_vibe() is app._config.cyberpunk
+    assert mock_song.start.call_args_list == [
+        mock.call(SONG_PATHS["vaporwave"]), mock.call(SONG_PATHS["cyberpunk"])]
+
+
+def test_view_menu_vibe_opens_the_panels(app, default_scene_config):
+    """Picking the items of View > Vibe opens their panels and switches nothing on."""
+    # Arrange
+    vibes = app._get_vibe_entries()
+
+    # Act: the real menu code, with every menu open and every item clicked
+    with mock.patch("streets_at_night.gpu.ui.popouts.imgui", autospec=True) as mock_imgui:
+        mock_imgui.begin_menu.return_value = True
+        mock_imgui.menu_item_simple.return_value = True
+        app._popouts.draw_menus(vibes, default_scene_config)
+    _run_frame(app)
+
+    # Assert
+    mock_imgui.begin_menu.assert_called_once_with("Vibe")
+    assert set(app._popouts._open) == {("Vibe", "Vaporwave"), ("Vibe", "Cyberpunk")}
+    assert app._get_vibe() is None
+
+
+@pytest.mark.parametrize("index, name", [(0, "vaporwave"), (1, "cyberpunk")])
+def test_vibe_panel_revert_puts_its_settings_back(app, default_scene_config, index, name):
+    # Arrange
+    saved = copy.deepcopy(default_scene_config)
+    getattr(default_scene_config, name).sun.side_deg = 40.0
+
+    # Act
+    app._get_vibe_entries()[index].revert(default_scene_config, saved)
+
+    # Assert
+    assert default_scene_config == saved
+
+
+def test_skyline_news_rebuilds_the_geometry_with_the_real_buildings(app, default_scene_config):
+    # Arrange
+    real = [object()]
+    app._skyline = mock.create_autospec(SkylineLoader, instance=True, status="")
+    app._skyline.follow.return_value = True
+    app._skyline.get_buildings.return_value = real
+
+    # Act
+    with mock.patch(f"{_MODULE}.build_city_geometry", autospec=True) as mock_build:
+        app._draw_frame()
+        app._job._thread.join()
+
+    # Assert
+    assert mock_build.call_args.args[0].buildings is real
+    np.testing.assert_array_equal(app._skyline.follow.call_args.args[0], app._orbit.pivot)
+
+
+def test_run_stops_the_song_when_the_window_closes(app, mock_song):
+    # Act
+    with mock.patch(f"{_MODULE}.loop", autospec=True):
+        app.run()
+
+    # Assert
+    mock_song.stop.assert_called_once_with()

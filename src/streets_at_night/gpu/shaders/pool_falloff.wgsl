@@ -4,12 +4,13 @@
 // Peak radiance (extinction, 1/h^2) is computed on the CPU by compute_pool_peak.
 
 struct PoolLight {
-    pos_kind: vec4<f32>,    // xyz = light position (m), w = model (1 physical, 2 cone, 3 directional)
+    pos_kind: vec4<f32>,    // xy = pool center (m), z = light height (m), w = model (1 physical, 2 cone, 3 directional)
     color_peak: vec4<f32>,  // rgb = linear color, w = peak radiance
     a: vec4<f32>,           // physical: radius, bulb_fraction, reflector_falloff, height
                             // cone: radius, inner_fraction, falloff
                             // directional: dir_x, dir_y, length, half_angle (rad)
-    b: vec4<f32>,           // directional: falloff, inner_fraction
+    b: vec4<f32>,           // physical: road direction x stretch (0, 0: a round pool)
+                            // directional: falloff, inner_fraction
 };
 
 
@@ -55,12 +56,25 @@ fn directional_falloff(dx: f32, dy: f32, light: PoolLight) -> f32 {
     return axial * edge;
 }
 
+// Distance to read a street lamp's round falloff at: its pool is longer along the
+// road and as much narrower across it (get_beam_distance in illumination_pass.py).
+fn beam_distance(offset: vec2<f32>, along_road: vec2<f32>) -> f32 {
+    let stretch = length(along_road);
+    let direction = along_road / stretch;
+    let along = dot(offset, direction);
+    let across = offset.y * direction.x - offset.x * direction.y;
+    return length(vec2<f32>(along / stretch, across * stretch));
+}
+
 fn pool_falloff(light: PoolLight, ground: vec2<f32>) -> f32 {
     let dx = ground.x - light.pos_kind.x;
     let dy = ground.y - light.pos_kind.y;
-    let d = sqrt(dx * dx + dy * dy);
+    var d = sqrt(dx * dx + dy * dy);
     let kind = light.pos_kind.w;
     if (kind == 1.0) {
+        if (any(light.b.xy != vec2<f32>(0.0))) {
+            d = beam_distance(vec2<f32>(dx, dy), light.b.xy);
+        }
         if (d > light.a.x) {
             return 0.0;
         }

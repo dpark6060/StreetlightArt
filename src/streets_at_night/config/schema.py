@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from ..models.building import ZONE_CLASSES
 from .ui_meta import GEOMETRY, HIDDEN, WINDOWS, ui
+from .vibe_schema import NeonConfig, build_cyberpunk
 
 
 @dataclass
@@ -95,6 +96,10 @@ class FixtureProfileConfig:
     ``bulb_fraction`` and ``reflector_falloff`` split the pool into a direct
     bulb zone and a fading reflector zone (see ``BeamIllumination``); their
     defaults give the single-cutoff pool, so older configs load unchanged.
+    ``road_stretch`` makes the pool longer along the road and narrower across it.
+    ``at_intersections`` puts a pole at every intersection, with a round pool, and
+    divides each block evenly instead of measuring from where the road starts;
+    ``intersection_boost`` multiplies the ground light of the intersection poles.
     """
 
     color_temp_k: float
@@ -111,6 +116,9 @@ class FixtureProfileConfig:
     saturation: float = 1.0
     bulb_fraction: float = 1.0
     reflector_falloff: float = 1.0
+    road_stretch: float = 1.0
+    at_intersections: bool = False
+    intersection_boost: float = 1.0
 
 
 @dataclass
@@ -141,7 +149,13 @@ class StreetLightConfig:
 
 @dataclass
 class CarConfig:
-    """Car light configuration including colors and per-road-type densities.
+    """Car lights and the traffic on each class of road.
+
+    Traffic, per road class: ``density_*`` is cars per km of road (both
+    directions together), ``min_gap_*`` the smallest distance between cars in a
+    lane in meters, ``platoon_*`` the share of cars following at that distance
+    (0 to 1), and ``speed_*`` how fast cars drive in m/s. Minor roads share the
+    residential values.
 
     Each car casts a single directional headlight cone along its travel
     bearing: ``headlight_beam_length`` sets the cone reach in meters and
@@ -156,16 +170,6 @@ class CarConfig:
     headlight_brightness_max: float
     taillight_brightness_min: float
     taillight_brightness_max: float
-    density_highway_min: float
-    density_highway_max: float
-    density_major_min: float
-    density_major_max: float
-    density_collector_min: float
-    density_collector_max: float
-    density_residential_min: float
-    density_residential_max: float
-    density_service_min: float
-    density_service_max: float
     headlight_glow_radius: float
     headlight_illumination_intensity: float
     headlight_illumination_falloff: float
@@ -177,19 +181,54 @@ class CarConfig:
     taillight_illumination_inner_fraction: float
     headlight_beam_length: float = 25.0
     headlight_beam_angle_deg: float = 40.0
-    density_ramp_min: float = 120.0
-    density_ramp_max: float = 300.0
+    density_highway: float = 26.7
+    density_ramp: float = 4.8
+    density_major: float = 16.7
+    density_collector: float = 8.7
+    density_residential: float = 3.6
+    density_service: float = 1.8
+    min_gap_highway: float = 30.0
+    min_gap_ramp: float = 20.0
+    min_gap_major: float = 15.0
+    min_gap_collector: float = 12.0
+    min_gap_residential: float = 10.0
+    min_gap_service: float = 8.0
+    platoon_highway: float = 0.3
+    platoon_ramp: float = 0.1
+    platoon_major: float = 0.5
+    platoon_collector: float = 0.3
+    platoon_residential: float = 0.0
+    platoon_service: float = 0.0
+    speed_highway: float = 29.0
+    speed_ramp: float = 18.0
+    speed_major: float = 18.0
+    speed_collector: float = 13.0
+    speed_residential: float = 11.0
+    speed_service: float = 5.0
 
 
 @dataclass
 class CommercialLightConfig:
-    """Commercial zone light configuration for signs, parking, and storefronts.
+    """Commercial light configuration: signs, parking, storefronts, and wall lights.
 
     Signs and storefronts use an authored cone ground pool. Parking lot lights
     are pole-mounted, so their pool is physical like a streetlight's: derived
     from the sampled pole height (``parking_height_min``/``max``) and the
     ``parking_beam_angle_deg`` / ``parking_bulb_fraction`` /
     ``parking_reflector_falloff`` fixture shape.
+
+    Parking poles fill all open ground of a commercial zone, unless
+    ``parking_by_property`` is on. Then the zone is split into one property per
+    building: ``parking_share`` of them get a lot of ``parking_lot_size`` times
+    the building's footprint, each with its own color, brightness, pole height
+    and spacing, and ``parking_ring_share`` of the small lots have their poles
+    around the edge. The ``parking_leftover_*`` weights say how often the rest
+    of the ground is dark, a yard with scattered poles, or has a lit driveway.
+
+    Wall lights ring the outside of low commercial buildings at an even spacing.
+    Buildings above ``wall_light_max_building_height`` or with a footprint under
+    ``wall_light_min_building_area`` get none, and ``wall_light_share`` is the
+    share of the rest that has them.
     """
 
     sign_colors: ColorPoolConfig
@@ -222,6 +261,33 @@ class CommercialLightConfig:
     storefront_illumination_inner_fraction: float
     storefront_spacing_min: float
     storefront_spacing_max: float
+    wall_light_colors: ColorPoolConfig = field(
+        default_factory=lambda: ColorPoolConfig(colors=[("#FFF1DC", 1.0)])
+    )
+    wall_light_brightness_min: float = 0.5
+    wall_light_brightness_max: float = 0.8
+    wall_light_glow_radius: float = 1.5
+    wall_light_height_min: float = 3.0
+    wall_light_height_max: float = 5.0
+    wall_light_illumination_radius: float = 9.0
+    wall_light_illumination_intensity: float = 0.8
+    wall_light_illumination_falloff: float = 1.5
+    wall_light_illumination_inner_fraction: float = 0.0
+    wall_light_spacing_min: float = 12.0
+    wall_light_spacing_max: float = 20.0
+    wall_light_share: float = 0.8
+    wall_light_max_building_height: float = 12.0
+    wall_light_min_building_area: float = 300.0
+    parking_by_property: bool = False
+    parking_share: float = 0.85
+    parking_lot_size_min: float = 0.8
+    parking_lot_size_max: float = 2.5
+    parking_ring_share: float = 0.3
+    parking_leftover_dark: float = 0.5
+    parking_leftover_yard: float = 0.25
+    parking_leftover_driveway: float = 0.25
+    parking_yard_spacing_min: float = 60.0
+    parking_yard_spacing_max: float = 110.0
 
 
 @dataclass
@@ -347,7 +413,12 @@ class HeatHazeLayerConfig:
 
 @dataclass
 class HeatHazeConfig:
-    """Configuration for the multi-layer heat haze atmospheric distortion."""
+    """Configuration for the multi-layer heat haze atmospheric distortion.
+
+    The distortion grows from nothing at ``start_distance_m`` to
+    ``amplitude_px`` at ``max_distance_m``. ``speed`` multiplies every layer's
+    wind.
+    """
 
     enabled: bool
     amplitude_px: float
@@ -358,6 +429,8 @@ class HeatHazeConfig:
     screen_width_px: int
     screen_height_px: int
     layers: t.List[HeatHazeLayerConfig]
+    start_distance_m: float = 0.0
+    speed: float = 1.0
 
 
 @dataclass
@@ -554,6 +627,30 @@ class TerrainConfig:
 
 
 @dataclass
+class SkylineConfig:
+    """Real 3D buildings for the GPU renderer (see placement.skyline)."""
+
+    enabled: bool = field(default=False, metadata=ui(
+        "Real buildings", "Draw the real 3D shape of tall buildings around the middle of "
+        "the view, from public city models (downloaded once per area). Off, every "
+        "building is a box.", work=GEOMETRY,
+    ))
+    min_height_m: float = field(default=30.0, metadata=ui(
+        "Only taller than", "Lower buildings stay boxes, which draw much faster. 30 m is "
+        "about 10 stories; 0 gives every building its real shape.", 0.0, 150.0, work=GEOMETRY,
+        unit="m", fmt="%.0f",
+    ))
+    radius_km: float = field(default=3.0, metadata=ui(
+        "Radius", "How far from the middle of the view to load them. Moving the view "
+        "loads more.", 0.5, 15.0, work=GEOMETRY, unit="km", fmt="%.1f",
+    ))
+    lidar: bool = field(default=True, metadata=ui(
+        "Fill in from lidar", "Shape big buildings the models lack from USGS laser "
+        "scans of their roofs (several MB per 500 m square, downloaded once).", work=GEOMETRY,
+    ))
+
+
+@dataclass
 class SceneConfig:
     """Top-level scene configuration.
 
@@ -571,6 +668,9 @@ class SceneConfig:
     atmosphere: AtmosphereConfig
     grade: GradeConfig = field(default_factory=GradeConfig)
     terrain: TerrainConfig = field(default_factory=TerrainConfig)
+    skyline: SkylineConfig = field(default_factory=SkylineConfig)
+    vaporwave: NeonConfig = field(default_factory=NeonConfig)
+    cyberpunk: NeonConfig = field(default_factory=build_cyberpunk)
     stars: t.Optional[StarsConfig] = None
     devmode: t.Optional["DevmodeConfig"] = None
     heat_haze: t.Optional["HeatHazeConfig"] = None

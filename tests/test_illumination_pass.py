@@ -417,6 +417,39 @@ def test_build_illumination_map_culls_light_outside_bounds():
     assert painted_light is inside_light
 
 
+def _paint_road_pool(direction, stretch, offset=(0.0, 0.0)) -> np.ndarray:
+    """Paint one 8 m streetlight at the middle of a 200 x 200 m map, 1 m per pixel."""
+    light = _make_light(position=np.array([0.0, 0.0, 8.0]), beam_angle_deg=140.0)
+    light.illumination = BeamIllumination(140.0, 0.5, 1.5, direction, stretch, offset)
+    illum_map = _make_blank_map(200)
+    _paint_illumination_blob(
+        illum_map, light, -100.0, 100.0, 1.0, 255, np.array([0.0, 0.0, 1000.0]), 1e9)
+    return illum_map[..., 0]
+
+
+def test_paint_illumination_blob_stretched_pool_runs_along_the_road():
+    """The pool of a northeast road is long that way, short across, with the same light."""
+    # Arrange
+    round_pool = _paint_road_pool(None, 1.0)
+
+    # Act
+    pool = _paint_road_pool((np.sqrt(0.5), np.sqrt(0.5)), 1.6)
+
+    # Assert — row 100 is y = 0 and rows go south
+    along, across = pool[100 - 10, 100 + 10], pool[100 + 10, 100 + 10]
+    assert along > round_pool[90, 110] > across
+    assert along > 5.0 * across
+    assert pool.sum() == pytest.approx(round_pool.sum(), rel=0.01)
+
+
+def test_paint_illumination_blob_offset_moves_the_pool_not_the_light():
+    # Act
+    pool = _paint_road_pool((1.0, 0.0), 1.5, offset=(3.0, -4.0))
+
+    # Assert — brightest 3 m east and 4 m south of the lamp
+    assert np.unravel_index(pool.argmax(), pool.shape) == (104, 103)
+
+
 # ---------------------------------------------------------------------------
 # effective_pool_radius
 # ---------------------------------------------------------------------------

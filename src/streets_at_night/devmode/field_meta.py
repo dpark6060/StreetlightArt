@@ -58,7 +58,7 @@ _FIELD_META_RULES: t.List[t.Tuple[str, FieldMeta]] = [
     ("height", FieldMeta(0.0, 30.0)),
     ("spacing", FieldMeta(1.0, 300.0)),
     ("separation", FieldMeta(0.5, 10.0)),
-    ("density", FieldMeta(0.0, 0.2)),
+    ("density", FieldMeta(0.0, 100.0)),
 ]
 
 
@@ -142,7 +142,7 @@ _FIELD_UNIT_RULES: t.List[t.Tuple[str, str]] = [
     ("height", "m"),
     ("spacing", "m"),
     ("separation", "m"),
-    ("density", "m/car"),       # car density fields are meters between cars
+    ("density", "cars/km"),
     ("pos_", "m"),              # devmode camera pos_x/y/z
     ("target_", "m"),           # devmode camera target_x/y/z
     ("fov", "deg"),

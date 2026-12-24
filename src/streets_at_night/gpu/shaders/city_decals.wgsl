@@ -1,7 +1,7 @@
 // Ground pools as deferred decals. Needs city_common.wgsl + pool_falloff.wgsl.
 //
-// Each pooled light draws the front faces of a box around its pool: the pool
-// square, from below to above the ground at the light (b.z), tall enough
+// Each pooled light draws the front faces of a box around its pool: the pool's
+// rectangle, from below to above the ground at the light (b.z), tall enough
 // (b.w each way) for the steepest terrain to stay inside it. Every covered
 // pixel reconstructs its world position from the scene depth and is lit only
 // if the surface there is ground (albedo alpha 1, written by the terrain) or the
@@ -43,27 +43,28 @@ fn pool_reach(light: PoolLight) -> f32 {
     if (light.pos_kind.w == 3.0) {
         return light.a.z;  // directional cone length
     }
+    if (light.pos_kind.w == 1.0) {
+        return light.a.x * max(1.0, length(light.b.xy));  // stretched along the road
+    }
     return light.a.x;      // pool radius
 }
 
-// Unit box corner for a vertex: two triangles per face, counter-clockwise seen
-// from outside.
-fn box_corner(vertex_index: u32) -> vec3<f32> {
-    var corners = array<vec3<f32>, 36>(
-        vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0),
-        vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(-1.0, 1.0, 1.0),
-        vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0),
-        vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0), vec3<f32>(1.0, -1.0, -1.0),
-        vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0),
-        vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, -1.0, 1.0),
-        vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(-1.0, 1.0, 1.0),
-        vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(-1.0, 1.0, -1.0),
-        vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(-1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, 1.0),
-        vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0), vec3<f32>(1.0, 1.0, -1.0),
-        vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, 1.0),
-        vec3<f32>(-1.0, -1.0, -1.0), vec3<f32>(1.0, -1.0, 1.0), vec3<f32>(-1.0, -1.0, 1.0),
-    );
-    return corners[vertex_index];
+// Corner of the rectangle around a pool, from its center: a stretched pool's
+// rectangle is turned along its road.
+fn pool_corner(light: PoolLight, corner: vec2<f32>) -> vec2<f32> {
+    let stretch = length(light.b.xy);
+    if (light.pos_kind.w != 1.0 || stretch == 0.0) {
+        return corner * pool_reach(light);
+    }
+    let direction = light.b.xy / stretch;
+    let along = corner.x * light.a.x * stretch;
+    let across = corner.y * light.a.x / stretch;
+    return direction * along + vec2<f32>(-direction.y, direction.x) * across;
+}
+
+// Corner 0 to 7 of the box from -1 to 1: bits 0, 1 and 2 are east, north and top.
+fn box_corner(index: u32) -> vec3<f32> {
+    return vec3<f32>(vec3<u32>(index & 1u, (index >> 1u) & 1u, index >> 2u)) * 2.0 - 1.0;
 }
 
 @vertex
@@ -77,7 +78,7 @@ fn vs_decal(
 ) -> DecalOut {
     let light = PoolLight(pos_kind, color_peak, a, b);
     let corner = box_corner(vertex_index);
-    let world = vec3<f32>(pos_kind.xy + corner.xy * pool_reach(light), b.z + corner.z * b.w);
+    let world = vec3<f32>(pos_kind.xy + pool_corner(light, corner.xy), b.z + corner.z * b.w);
     var out: DecalOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.pos_kind = pos_kind;
@@ -127,9 +128,9 @@ fn place_box(
     vertex_index: u32, pos_kind: vec4<f32>, color_peak: vec4<f32>, a: vec4<f32>, b: vec4<f32>,
     raised: f32, half_height: f32,
 ) -> DecalOut {
-    let reach = pool_reach(PoolLight(pos_kind, color_peak, a, b));
     let corner = box_corner(vertex_index);
-    let world = vec3<f32>(pos_kind.xy + corner.xy * reach, b.z + corner.z * half_height);
+    let spread = pool_corner(PoolLight(pos_kind, color_peak, a, b), corner.xy);
+    let world = vec3<f32>(pos_kind.xy + spread, b.z + corner.z * half_height);
     var out: DecalOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.pos_kind = pos_kind;

@@ -43,6 +43,9 @@ def patched_boundary():
         ) as add_bridge_spans, \
         mock.patch("streets_at_night.scene_loader.load_land_use") as load_land_use, \
         mock.patch("streets_at_night.scene_loader.load_buildings") as load_buildings, \
+        mock.patch(
+            "streets_at_night.scene_loader.load_service_roads", autospec=True
+        ) as load_service_roads, \
         mock.patch("streets_at_night.scene_loader.create_transformer") as create_transformer, \
         mock.patch("streets_at_night.scene_loader.create_camera") as create_camera, \
         mock.patch("streets_at_night.scene_loader.build_scene") as build_scene:
@@ -58,6 +61,7 @@ def patched_boundary():
             "add_bridge_spans": add_bridge_spans,
             "load_land_use": load_land_use,
             "load_buildings": load_buildings,
+            "load_service_roads": load_service_roads,
             "create_transformer": create_transformer,
             "create_camera": create_camera,
             "build_scene": build_scene,
@@ -89,7 +93,9 @@ def test_load_scene_calls_each_boundary_with_right_args(config, patched_boundary
         config,
         ["lu"],
         ["b1", "b2", "b3"],
+        patched_boundary["load_service_roads"].return_value,
     )
+    patched_boundary["load_service_roads"].assert_called_once_with(bbox, cache_dir)
     assert result is patched_boundary["build_scene"].return_value
 
 
@@ -177,6 +183,27 @@ def test_load_scene_without_bridge_data_builds_flat_roads_and_caches_nothing(
     assert patched_boundary["build_scene"].call_args.args[0] == ["r1", "r2"]
     save.assert_not_called()
     assert "Bridge data unavailable" in capsys.readouterr().out
+
+
+def test_load_scene_without_driveway_data_builds_and_caches_nothing(
+    config, patched_boundary, capsys
+):
+    """Offline, lots are placed without driveways, and the next load tries again."""
+    # Arrange
+    patched_boundary["load_service_roads"].return_value = None
+
+    with mock.patch(
+        "streets_at_night.scene_loader.compute_scene_cache_key", return_value="k"
+    ), mock.patch(
+        "streets_at_night.scene_loader.load_scene_content", return_value=None
+    ), mock.patch("streets_at_night.scene_loader.save_scene_content", autospec=True) as save:
+        # Act
+        scene_loader.load_scene(config, "low", Path("cache"))
+
+    # Assert
+    patched_boundary["build_scene"].assert_called_once()
+    save.assert_not_called()
+    assert "Driveway data unavailable" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

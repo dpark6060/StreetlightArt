@@ -90,6 +90,10 @@ class PopoutManager:
             works += self._draw_popout(entry, config, slot)
         return works
 
+    def is_open(self, entry: PanelEntry) -> bool:
+        """True while an entry's panel is open."""
+        return entry.path in self._open
+
     def close_all(self) -> None:
         """Close every open panel."""
         self._open.clear()

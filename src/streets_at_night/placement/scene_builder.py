@@ -22,9 +22,10 @@ from ..models.road_segment import BridgeSpan, RoadSegment, get_default_width
 from ..models.road_types import RoadType
 from .building_builder import build_buildings
 from .car_placer import place_cars
-from .commercial_placer import place_commercial_lights
+from .commercial_placer import place_commercial_lights, place_wall_lights
 from .streetlight_placer import place_streetlights
 from ..scene.scene import Scene
+from ..scene.traffic import Traffic
 
 
 def build_scene(
@@ -34,6 +35,7 @@ def build_scene(
     config: SceneConfig,
     land_use_gdf: t.Optional[gpd.GeoDataFrame] = None,
     buildings_gdf: t.Optional[gpd.GeoDataFrame] = None,
+    service_roads_gdf: t.Optional[gpd.GeoDataFrame] = None,
 ) -> Scene:
     """Build a Scene from a classified roads GeoDataFrame.
 
@@ -50,6 +52,8 @@ def build_scene(
             If omitted, zones are not built and the Scene has empty zone lists.
         buildings_gdf (GeoDataFrame, optional): Building footprints from OSM.
             If omitted, zones are not built and the Scene has empty zone lists.
+        service_roads_gdf (GeoDataFrame, optional): Driveways and parking
+            aisles from OSM, which help place commercial lights.
 
     Returns:
         Scene: Fully constructed scene with spatial index, zones, and lights.
@@ -77,7 +81,7 @@ def build_scene(
 
     segments = _build_road_segments(geom_arrays, road_types, oneways, road_keys, bridge_spans)
     residential_zones, commercial_zones, dark_zones = _build_zones_if_available(
-        land_use_gdf, buildings_gdf, transformer, config
+        land_use_gdf, buildings_gdf, transformer, config, segments, service_roads_gdf
     )
     buildings = _build_buildings_if_configured(
         buildings_gdf, residential_zones, transformer, config
@@ -125,13 +129,14 @@ def populate_lights(
     streetlight_rng, car_rng, commercial_rng = _create_child_rngs(rng)
 
     streetlights = _run_streetlight_placer(scene, config, streetlight_rng)
-    car_lights, car_pairs = _run_car_placer(scene, config, car_rng)
+    car_lights, car_pairs, traffic = _run_car_placer(scene, config, car_rng)
     commercial_lights = _run_commercial_placer(scene, config, commercial_rng)
 
     scene.add_lights(streetlights)
     scene.add_lights(car_lights)
     scene.add_lights(commercial_lights)
     scene.add_car_pairs(car_pairs)
+    scene.traffic = traffic
 
     return streetlights, car_lights, commercial_lights
 
@@ -180,8 +185,8 @@ def _run_car_placer(
     scene: Scene,
     config: SceneConfig,
     rng: random.Random,
-) -> t.Tuple[t.List, t.List]:
-    """Run the car placer and return lights and car pairs.
+) -> t.Tuple[t.List, t.List, Traffic]:
+    """Run the car placer and return lights, car pairs and traffic.
 
     Args:
         scene (Scene): Scene providing road segments.
@@ -189,8 +194,9 @@ def _run_car_placer(
         rng (random.Random): Seeded RNG for this placer.
 
     Returns:
-        Tuple[List[LightSource], List[CarLightPair]]:
-            Flat list of car lights and all CarLightPair objects.
+        Tuple[List[LightSource], List[CarLightPair], Traffic]:
+            Flat list of car lights, all CarLightPair objects, and the same
+            cars as arrays.
     """
     return place_cars(scene.road_segments, config.lights, rng)
 
@@ -203,14 +209,15 @@ def _run_commercial_placer(
     """Run the commercial light placer and return generated lights.
 
     Args:
-        scene (Scene): Scene providing commercial zones.
+        scene (Scene): Scene providing commercial zones and buildings.
         config (SceneConfig): Scene configuration with lights section.
         rng (random.Random): Seeded RNG for this placer.
 
     Returns:
         List[LightSource]: All commercial LightSources.
     """
-    return place_commercial_lights(scene.commercial_zones, config.lights, rng)
+    lights = place_commercial_lights(scene.commercial_zones, config.lights, rng)
+    return lights + place_wall_lights(scene.buildings, config.lights.commercial, rng)
 
 
 def _print_light_summary(
@@ -237,6 +244,8 @@ def _build_zones_if_available(
     buildings_gdf: t.Optional[gpd.GeoDataFrame],
     transformer: CoordinateTransformer,
     config: SceneConfig,
+    roads: t.List[RoadSegment],
+    service_roads_gdf: t.Optional[gpd.GeoDataFrame],
 ) -> t.Tuple[t.List, t.List, t.List]:
     """Build zone lists from land use and building data when both are provided.
 
@@ -248,6 +257,8 @@ def _build_zones_if_available(
         buildings_gdf (GeoDataFrame or None): Building footprints from OSM.
         transformer (CoordinateTransformer): WGS84 → ENU converter.
         config (SceneConfig): Loaded scene configuration.
+        roads (list[RoadSegment]): The scene's roads.
+        service_roads_gdf (GeoDataFrame or None): Driveways and parking aisles.
 
     Returns:
         Tuple[List, List, List]: (residential_zones, commercial_zones, dark_zones).
@@ -257,7 +268,9 @@ def _build_zones_if_available(
         return [], [], []
 
     rng = random.Random(config.seed)
-    return build_zones(land_use_gdf, buildings_gdf, transformer, config.zones, rng)
+    return build_zones(
+        land_use_gdf, buildings_gdf, transformer, config.zones, rng, roads, service_roads_gdf
+    )
 
 
 def _build_buildings_if_configured(

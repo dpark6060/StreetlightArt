@@ -44,10 +44,38 @@ class Terrain:
     @property
     def max_slope(self) -> float:
         """Steepest triangle on the grid, as rise over run."""
+        return float(self._get_cell_slopes().max())
+
+    def get_slopes_around(self, xy: np.ndarray, radius: float) -> np.ndarray:
+        """The steepest slope near each point, as rise over run.
+
+        Args:
+            xy: (N, 2) ENU points in meters.
+            radius: How far around each point to look, in meters.
+
+        Returns:
+            (N,) slopes of the steepest triangle within reach, or a little beyond.
+        """
+        slopes = self._get_cell_slopes()
+        cells = int(np.ceil(radius / self.spacing))
+        for axis in (0, 1):
+            nearby = np.moveaxis(slopes, axis, 0)
+            steepest = nearby.copy()
+            for step in range(1, min(cells, len(nearby) - 1) + 1):
+                np.maximum(steepest[step:], nearby[:-step], out=steepest[step:])
+                np.maximum(steepest[:-step], nearby[step:], out=steepest[:-step])
+            slopes = np.moveaxis(steepest, 0, axis)
+        rows, cols = slopes.shape
+        col = np.clip((xy[:, 0] - self.origin[0]) / self.spacing, 0, cols - 1).astype(np.int64)
+        row = np.clip((xy[:, 1] - self.origin[1]) / self.spacing, 0, rows - 1).astype(np.int64)
+        return slopes[row, col]
+
+    def _get_cell_slopes(self) -> np.ndarray:
+        """(rows - 1, cols - 1) slope of the steeper triangle of each cell."""
         h = self.heights.astype(np.float64)
         lower = np.hypot(h[:-1, 1:] - h[:-1, :-1], h[1:, :-1] - h[:-1, :-1])
         upper = np.hypot(h[1:, 1:] - h[1:, :-1], h[1:, 1:] - h[:-1, 1:])
-        return float(max(lower.max(), upper.max()) / self.spacing)
+        return np.maximum(lower, upper) / self.spacing
 
     def get_heights(self, xy: np.ndarray) -> np.ndarray:
         """Ground height under each point; points off the grid take the nearest edge.

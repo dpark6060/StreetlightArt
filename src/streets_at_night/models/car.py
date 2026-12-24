@@ -25,6 +25,32 @@ _PLACEHOLDER_COLOR: t.Tuple[int, int, int] = (255, 255, 255)
 # Car light physical constants
 CAR_LIGHT_SIZE_M: float = 0.15
 
+# A car seen from the side shows little of its lamps. They dim below this cosine
+# of the angle between where the car drives and where the camera is, to nothing
+# side on. Shared with gpu/shaders/city_cars.wgsl.
+SIDE_ON_COSINE: float = 0.15
+
+
+def get_facing(
+    direction: np.ndarray, car_xy: np.ndarray, camera_xy: np.ndarray
+) -> t.Tuple[np.ndarray, np.ndarray]:
+    """Which lamps each car shows a camera, and how much of them.
+
+    Args:
+        direction (np.ndarray): (N, 2) unit vectors the cars drive along.
+        car_xy (np.ndarray): (N, 2) car centers.
+        camera_xy (np.ndarray): (2,) camera position.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: (N,) True where headlights show, else
+        taillights; (N,) share of the lamps' brightness, 0 to 1.
+    """
+    to_camera = camera_xy - car_xy
+    distance = np.maximum(np.linalg.norm(to_camera, axis=1), 1e-6)
+    cosine = (direction * to_camera).sum(axis=1) / distance
+    ramp = np.clip(np.abs(cosine) / SIDE_ON_COSINE, 0.0, 1.0)
+    return cosine > 0.0, ramp * ramp * (3.0 - 2.0 * ramp)
+
 
 class CarLightPair:
     """A car's two point lights plus one forward-facing headlight cone.
@@ -72,6 +98,7 @@ class CarLightPair:
         """
         self.travel_bearing = travel_bearing
         self.road = -1
+        self._center = np.array(position[:2], dtype=np.float64)
         self._rng = rng
         self._config = config
         headlight_pool = headlight_pool if headlight_pool is not None else ColorPool(config.headlight_colors.colors, rng)
@@ -94,29 +121,35 @@ class CarLightPair:
     # Public interface
     # ------------------------------------------------------------------
 
-    def resolve_facing(self, camera_forward: np.ndarray) -> None:
-        """Update light colors and intensities based on camera orientation.
+    def resolve_facing(self, camera_position: np.ndarray) -> None:
+        """Update light colors and intensities for where the camera is.
 
-        A travel direction opposing the camera forward vector means the
-        car is approaching the viewer, so the viewer sees its headlights.
-        A travel direction aligned with the camera forward vector means
-        the car is moving away, so the viewer sees its taillights.
+        A car driving toward the camera shows its headlights and one driving
+        away its taillights, dimming to nothing as it turns side on.
 
         Args:
-            camera_forward (np.ndarray): Camera look direction as a
-                3-element unit vector in ENU space.
+            camera_position (np.ndarray): 3-element camera position in ENU space.
         """
-        travel_dir = self._get_travel_direction()
-        dot = float(np.dot(travel_dir, camera_forward))
-
-        if dot < 0:
-            self._apply_headlight_properties()
+        direction = self._get_travel_direction()[None, :2]
+        shows_headlights, share = get_facing(direction, self._center[None], camera_position[:2])
+        if shows_headlights[0]:
+            self._apply_headlight_properties(float(share[0]))
         else:
-            self._apply_taillight_properties()
+            self._apply_taillight_properties(float(share[0]))
 
         # The headlight cone is a world-space fact, independent of the camera,
         # so it is refreshed unconditionally (receding cars still cast it).
         self._apply_cone_properties()
+
+    @property
+    def center(self) -> np.ndarray:
+        """(2,) ENU position of the car's center."""
+        return self._center
+
+    @property
+    def separation(self) -> float:
+        """Distance between the car's two lamps in meters."""
+        return self._separation
 
     @property
     def headlight_color(self) -> t.Tuple[int, int, int]:
@@ -172,6 +205,7 @@ class CarLightPair:
             Tuple[LightSource, LightSource]: Left and right light positions.
         """
         separation = rng.uniform(separation_min, separation_max)
+        self._separation = separation
         left_pos, right_pos = self._compute_light_positions(
             position, travel_bearing, separation
         )
@@ -274,24 +308,24 @@ class CarLightPair:
             inner_fraction=cfg.headlight_illumination_inner_fraction,
         )
 
-    def _apply_headlight_properties(self) -> None:
-        """Set both point lights to the pre-sampled headlight color, brightness, and glow.
+    def _apply_headlight_properties(self, share: float) -> None:
+        """Set both point lights to a share of the pre-sampled headlight brightness.
 
         The point lights no longer carry a ground pool in headlight mode — the
         cone carrier owns it — so their illumination model is cleared to None.
         """
         for light in self._lights:
             light.color = self._headlight_color
-            light.brightness = self._headlight_brightness
+            light.brightness = self._headlight_brightness * share
             light.glow_radius = self._config.headlight_glow_radius
             light.illumination_intensity = self._config.headlight_illumination_intensity
             light.illumination = None
 
-    def _apply_taillight_properties(self) -> None:
-        """Set both lights to the pre-sampled taillight color, brightness, and glow."""
+    def _apply_taillight_properties(self, share: float) -> None:
+        """Set both lights to a share of the pre-sampled taillight brightness."""
         for light in self._lights:
             light.color = self._taillight_color
-            light.brightness = self._taillight_brightness
+            light.brightness = self._taillight_brightness * share
             light.glow_radius = self._config.taillight_glow_radius
             light.illumination_intensity = self._config.taillight_illumination_intensity
             light.illumination = ConeIllumination(

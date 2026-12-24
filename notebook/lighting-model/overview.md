@@ -40,6 +40,11 @@ it a reflector band fades with `reflector_falloff`. Peak is scaled by
 Target radius is about 1.2-1.9x pole height (IES type II/III half-max throw);
 see `docs/streetlight_tuning.md`.
 
+A streetlight's pool is centered on the road, up to 4 m from the pole, and
+`road_stretch` makes it that many times longer along the road and narrower
+across it, at equal total light. Poles at intersections stay round. Parking
+pools are always round.
+
 ## Light on buildings
 
 `[buildings] reflectance` (0 to 1, default 0.4) scales the light walls and roofs

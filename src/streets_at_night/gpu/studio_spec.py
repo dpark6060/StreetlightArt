@@ -121,6 +121,12 @@ STREETLIGHT_FIELDS: t.List[Field] = [
     Field("profile.reflector_falloff", "Reflector fade",
           "How fast the outer reflector band fades. 1 is gentle; higher values die off "
           "quickly for a tighter pool.", "slider", 0.1, 8, LIGHTS),
+    Field("profile.road_stretch", "Stretch along road",
+          "How much longer the pool is along the road, and narrower across it. 1 is round. "
+          "Total light stays the same.", "slider", 1, 3, LIGHTS, "x"),
+    Field("profile.intersection_boost", "Intersection boost",
+          "Times the ground light of poles at intersections. Needs Poles at intersections.",
+          "slider", 0, 4, LIGHTS, "x"),
     Field("profile.glow_radius", "Glow size",
           "Size of the glow halo around the lamp, in meters (scales with distance).",
           "slider", 0, 30, LIGHTS, "m", "%.1f"),
@@ -131,6 +137,10 @@ STREETLIGHT_FIELDS: t.List[Field] = [
           "Which side(s) of the road get poles. One-way highways and ramps always light "
           "only their outer edge.", "combo", work=PLACEMENT,
           options=("both", "one", "alternating")),
+    Field("profile.at_intersections", "Poles at intersections",
+          "One pole with a round pool at every intersection, and each block divided evenly at "
+          "about the pole spacing, on one side of the road. Re-places lights.", "checkbox",
+          work=PLACEMENT),
 ]
 
 POOL_WEIGHT_FIELD = Field(
@@ -168,6 +178,30 @@ PARKING_FIELDS: t.List[Field] = [
     Field("parking_grid_spacing_min", "Pole spacing",
           "Grid spacing between lot poles. Re-places lights.", "range", 5, 100, PLACEMENT,
           "m", "%.0f", attr_max="parking_grid_spacing_max"),
+    Field("parking_by_property", "Lots per building",
+          "Give each building its own lot beside it, with its own color, spacing and height. "
+          "Off: one pole grid covers all open ground. Everything below needs this on. "
+          "Re-places lights.", "checkbox", work=PLACEMENT),
+    Field("parking_share", "Buildings with parking",
+          "Share of commercial buildings that have a lot. Re-places lights.", "slider", 0, 1,
+          PLACEMENT),
+    Field("parking_lot_size_min", "Lot size",
+          "Lot area as a multiple of the building's footprint. Re-places lights.", "range",
+          0.1, 8, PLACEMENT, "x", "%.1f", attr_max="parking_lot_size_max"),
+    Field("parking_ring_share", "Poles around the edge",
+          "Share of small lots whose poles ring the edge, close together, instead of standing "
+          "in a grid. Re-places lights.", "slider", 0, 1, PLACEMENT),
+    Field("parking_leftover_dark", "Rest: dark",
+          "How often ground without a lot has no lights, relative to the two below. "
+          "Re-places lights.", "slider", 0, 1, PLACEMENT),
+    Field("parking_leftover_yard", "Rest: yard lights",
+          "How often it has a few scattered poles. Re-places lights.", "slider", 0, 1, PLACEMENT),
+    Field("parking_leftover_driveway", "Rest: lit driveway",
+          "How often its driveway has a line of lights. Dark where the map has no driveway. "
+          "Re-places lights.", "slider", 0, 1, PLACEMENT),
+    Field("parking_yard_spacing_min", "Yard light spacing",
+          "Rough distance between scattered yard poles. Re-places lights.", "range", 20, 300,
+          PLACEMENT, "m", "%.0f", attr_max="parking_yard_spacing_max"),
 ]
 
 SIGN_FIELDS: t.List[Field] = [
@@ -207,6 +241,36 @@ STOREFRONT_FIELDS: t.List[Field] = [
           attr_max="storefront_spacing_max"),
 ]
 
+WALL_LIGHT_FIELDS: t.List[Field] = [
+    Field("wall_light_colors", "Colors", "Lamp colors and how often each is picked, once per "
+          "building. Re-places lights.", "palette", work=PLACEMENT),
+    Field("wall_light_brightness_min", "Brightness", "How bright each building's wall lights "
+          "look.", "range", 0, 10, LIGHTS, attr_max="wall_light_brightness_max"),
+    Field("wall_light_glow_radius", "Glow size", "Glow halo size in meters.", "slider", 0, 30,
+          LIGHTS, "m", "%.1f"),
+    Field("wall_light_illumination_intensity", "Spill strength",
+          "How strongly each lights the ground along the wall.", "slider", 0, 3, LIGHTS),
+    Field("wall_light_illumination_radius", "Spill radius", "How far the spill reaches.",
+          "slider", 0, 40, LIGHTS, "m", "%.1f"),
+    Field("wall_light_illumination_inner_fraction", "Flat center",
+          "Share of the spill at full strength before it fades.", "slider", 0, 1, LIGHTS),
+    Field("wall_light_illumination_falloff", "Spill fade",
+          "Fade curve of the spill edge; higher is a tighter spot.", "slider", 0.1, 8, LIGHTS),
+    Field("wall_light_spacing_min", "Spacing", "Distance between lights along a wall, picked "
+          "once per building. Re-places lights.", "range", 3, 60, PLACEMENT, "m", "%.0f",
+          attr_max="wall_light_spacing_max"),
+    Field("wall_light_height_min", "Mounting height", "Height on the wall, never above the "
+          "roof. Re-places lights.", "range", 1, 12, PLACEMENT, "m", "%.1f",
+          attr_max="wall_light_height_max"),
+    Field("wall_light_share", "Share of buildings", "Share of the buildings that qualify that "
+          "have wall lights. Re-places lights.", "slider", 0, 1, PLACEMENT),
+    Field("wall_light_max_building_height", "Tallest building", "Buildings taller than this "
+          "get no wall lights. Re-places lights.", "slider", 3, 60, PLACEMENT, "m", "%.0f"),
+    Field("wall_light_min_building_area", "Smallest footprint", "Buildings with a smaller "
+          "footprint get no wall lights. Re-places lights.", "slider", 0, 3000, PLACEMENT,
+          "m2", "%.0f"),
+]
+
 HEADLIGHT_FIELDS: t.List[Field] = [
     Field("headlight_colors", "Colors", "Headlight colors and how often each is picked. "
           "Re-places lights.", "palette", work=PLACEMENT),
@@ -244,15 +308,36 @@ TAILLIGHT_FIELDS: t.List[Field] = [
           "slider", 0.1, 8, LIGHTS),
 ]
 
-_TRAFFIC_TIP = ("Distance between cars on {road} roads; smaller is busier. "
-                "Re-places lights.")
-TRAFFIC_FIELDS: t.List[Field] = [
+_TRAFFIC_CLASSES: t.Tuple[t.Tuple[str, str, float], ...] = (  # key, label, most cars per km
+    ("highway", "Highway", 100), ("ramp", "Ramp", 50), ("major", "Major road", 80),
+    ("collector", "Collector", 50), ("residential", "Residential", 30),
+    ("service", "Service", 20),
+)
+DENSITY_FIELDS: t.List[Field] = [
+    Field(f"density_{key}", label,
+          f"Cars per km on {label.lower()}s, both directions together. Re-places lights.",
+          "slider", 0, most, PLACEMENT, "cars/km", "%.1f")
+    for key, label, most in _TRAFFIC_CLASSES
+]
+SPEED_FIELDS: t.List[Field] = [
+    Field(f"speed_{key}", label,
+          f"How fast cars drive on {label.lower()}s. Turn driving on with View > Moving cars.",
+          "slider", 0, 60, RENDER, "m/s", "%.1f")
+    for key, label, _ in _TRAFFIC_CLASSES
+]
+GAP_FIELDS: t.List[Field] = [
     *[
-        Field(f"density_{key}_min", f"{label} spacing", _TRAFFIC_TIP.format(road=label.lower()),
-              "range", 5, 500, PLACEMENT, "m", "%.0f", attr_max=f"density_{key}_max")
-        for key, label in (("highway", "Highway"), ("ramp", "Ramp"), ("major", "Major road"),
-                           ("collector", "Collector"), ("residential", "Residential"),
-                           ("service", "Service"))
+        Field(f"min_gap_{key}", f"{label} closest gap",
+              "Smallest distance between two cars in a lane. Re-places lights.", "slider",
+              5, 100, PLACEMENT, "m", "%.0f")
+        for key, label, _ in _TRAFFIC_CLASSES
+    ],
+    *[
+        Field(f"platoon_{key}", f"{label} bunching",
+              "Share of cars following the one ahead at the closest gap. Higher gives tight "
+              "groups with long empty stretches between. Re-places lights.", "slider", 0,
+              0.95, PLACEMENT)
+        for key, label, _ in _TRAFFIC_CLASSES
     ],
     Field("separation_min", "Lamp separation",
           "Distance between a car's two lamps. Re-places lights.", "range", 0.5, 4,
@@ -369,6 +454,36 @@ GRADE_FIELDS: t.List[Field] = [
           0, 1, LIGHTS, attr_max="stars.brightness_max"),
 ]
 
+SHIMMER_FIELDS: t.List[Field] = [
+    Field("amplitude_px", "Amount",
+          "How far the air shifts the farthest lights, in pixels of a 1920 pixel wide view. "
+          "Under 1 they flicker in place; above it they visibly wobble. Turn it on with "
+          "View > Shimmer. `animate` uses these settings too.", "slider", 0, 10, RENDER, "px"),
+    Field("speed", "Speed", "How fast the air moves: multiplies every layer's speeds.",
+          "slider", 0, 5, RENDER, "x"),
+    Field("start_distance_m", "Start distance",
+          "Lights nearer than this hold still.", "slider", 0, 30000, RENDER, "m", "%.0f"),
+    Field("max_distance_m", "Full distance",
+          "Lights this far away or farther shimmer the full amount.", "slider", 1000, 60000,
+          RENDER, "m", "%.0f"),
+    Field("distance_exponent", "Distance curve",
+          "How the shimmer grows from the start distance to the full distance. 1 is even; "
+          "higher keeps it for the farthest lights.",
+          "slider", 0.1, 5, RENDER),
+]
+
+SHIMMER_LAYER_FIELDS: t.List[Field] = [
+    Field("weight", "Strength", "This layer's share of the shimmer.", "slider", 0, 2, RENDER),
+    Field("L0", "Swirl size",
+          "Size of this layer's swirls of air. Small ones move every light on its own; large "
+          "ones sway neighboring lights together.", "slider", 0.1, 20, RENDER, "m"),
+    Field("wind_y_pxs", "Vertical speed",
+          "How fast this layer drifts up or down the view. Faster means quicker flicker.",
+          "slider", -200, 200, RENDER, "px/s", "%.0f"),
+    Field("wind_x_pxs", "Sideways speed", "How fast this layer drifts across the view.",
+          "slider", -200, 200, RENDER, "px/s", "%.0f"),
+]
+
 # Config fields deliberately not in the panel: unused by the GPU renderer, or
 # baked in when the scene is built (changing them needs a scene rebuild).
 STALE_OR_SCENE_FIELDS: t.Tuple[str, ...] = (
@@ -378,7 +493,10 @@ STALE_OR_SCENE_FIELDS: t.Tuple[str, ...] = (
     "quality.illumination_resolution_multiplier",  # CPU illumination map only
     "zones.tile_size_meters", "zones.tile_resolution_px",  # CPU ground tiles only
     "roads.preview", "roads.export.*.width",    # pygame preview / CPU pixel widths
-    "devmode", "heat_haze",                     # 2D devmode / animation only
+    "devmode",                                  # 2D devmode only
+    "heat_haze.enabled", "heat_haze.sky_distance_factor",  # animate / preview only
+    "heat_haze.screen_*_px",                    # animate only
+    "heat_haze.seed", "heat_haze.layers.*.pixel_scale_m",  # noise grain
     "zones.house.*", "buildings.height_jitter", "buildings.height_defaults",  # scene build
     "buildings.floor_height_m",                 # scene build (OSM levels -> height)
 )
@@ -431,9 +549,12 @@ def build_sections(config: SceneConfig) -> t.List[Section]:
         Section("Commercial", "Parking lots", [commercial], PARKING_FIELDS),
         Section("Commercial", "Signs", [commercial], SIGN_FIELDS),
         Section("Commercial", "Storefronts", [commercial], STOREFRONT_FIELDS),
+        Section("Commercial", "Wall lights", [commercial], WALL_LIGHT_FIELDS),
         Section("Cars", "Headlights", [cars], HEADLIGHT_FIELDS),
         Section("Cars", "Taillights", [cars], TAILLIGHT_FIELDS),
-        Section("Cars", "Traffic", [cars], TRAFFIC_FIELDS),
+        Section("Cars", "Density", [cars], DENSITY_FIELDS, group="Traffic"),
+        Section("Cars", "Speed", [cars], SPEED_FIELDS, group="Traffic"),
+        Section("Cars", "Gaps", [cars], GAP_FIELDS, group="Traffic"),
     ]
     if config.buildings is not None:
         sections += [
@@ -449,6 +570,13 @@ def build_sections(config: SceneConfig) -> t.List[Section]:
             f for f in GRADE_FIELDS if config.stars is not None or not f.attr.startswith("stars.")
         ]),
     ]
+    if config.heat_haze is not None:
+        sections.append(Section("Scene", "All layers", [config.heat_haze], SHIMMER_FIELDS,
+                                group="Shimmer"))
+        sections += [
+            Section("Scene", f"Layer {i}", [layer], SHIMMER_LAYER_FIELDS, group="Shimmer")
+            for i, layer in enumerate(config.heat_haze.layers)
+        ]
     return sections
 
 

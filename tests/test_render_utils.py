@@ -6,6 +6,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from streets_at_night.camera.camera import Camera
 from streets_at_night.rendering.render_utils import (
     apply_brightness_falloff,
     camera_distance,
@@ -32,71 +33,43 @@ def mock_camera():
 
 
 # ---------------------------------------------------------------------------
-# compute_horizon_y — valid projection returns screen y
+# compute_horizon_y
 # ---------------------------------------------------------------------------
 
 
-def test_compute_horizon_y_valid_projection_returns_screen_y(mock_camera):
-    # Arrange
-    width, height = 640, 360
-    view_matrix = np.eye(4)
-    proj_matrix = np.eye(4)
-
-    # project_points returns a coordinate at screen y=100 and valid=True
-    mock_coords = np.array([[320.0, 100.0]])
-    mock_valid = np.array([True])
-
-    with mock.patch(
-        "streets_at_night.camera.projection.project_points",
-        return_value=(mock_coords, mock_valid),
-    ) as mock_proj:
-        # Act
-        result = compute_horizon_y(mock_camera, view_matrix, proj_matrix, width, height)
-
-    # Assert
-    mock_proj.assert_called_once()
-    assert result == 100
+def _get_horizon_y(tilt_deg, height=400):
+    """Horizon row of a 60 degree camera 1.5 km up, tilted up (+) or down (-), facing south."""
+    tilt = np.radians(tilt_deg)
+    position = np.array([0.0, 0.0, 1500.0])
+    camera = Camera(
+        position=position, target=position + 1000 * np.array([0.0, -np.cos(tilt), np.sin(tilt)]),
+        fov_deg=60.0, aspect_ratio=1.5, near=5.0, far=60000.0,
+    )
+    return compute_horizon_y(
+        camera, camera.get_view_matrix(), camera.get_projection_matrix(), 600, height
+    )
 
 
-def test_compute_horizon_y_valid_projection_clips_to_screen_bounds(mock_camera):
-    # Arrange
-    width, height = 640, 360
-    view_matrix = np.eye(4)
-    proj_matrix = np.eye(4)
-
-    # project_points returns y beyond the image height
-    mock_coords = np.array([[320.0, 500.0]])
-    mock_valid = np.array([True])
-
-    with mock.patch(
-        "streets_at_night.camera.projection.project_points",
-        return_value=(mock_coords, mock_valid),
-    ):
-        # Act
-        result = compute_horizon_y(mock_camera, view_matrix, proj_matrix, width, height)
-
-    # Assert — clipped to height - 1
-    assert result == height - 1
+def test_compute_horizon_y_level_camera_is_just_below_the_middle():
+    assert 200 <= _get_horizon_y(0.0) <= 215
 
 
-def test_compute_horizon_y_invalid_projection_returns_fallback(mock_camera):
-    # Arrange — far point is behind the camera: valid[0] == False
-    width, height = 640, 360
-    view_matrix = np.eye(4)
-    proj_matrix = np.eye(4)
+@pytest.mark.parametrize("tilt_deg", [-35.0, -50.0, -75.0, -89.0])
+def test_compute_horizon_y_looking_down_is_above_the_image(tilt_deg):
+    """The glow band sits on this row, so it must not fall back into the picture."""
+    assert _get_horizon_y(tilt_deg) < 0
 
-    mock_coords = np.array([[320.0, 999.0]])
-    mock_valid = np.array([False])
 
-    with mock.patch(
-        "streets_at_night.camera.projection.project_points",
-        return_value=(mock_coords, mock_valid),
-    ):
-        # Act
-        result = compute_horizon_y(mock_camera, view_matrix, proj_matrix, width, height)
+def test_compute_horizon_y_moves_off_the_top_without_a_jump():
+    rows = [_get_horizon_y(tilt) for tilt in np.arange(-20.0, -40.0, -0.5)]
 
-    # Assert — fallback is height // 4
-    assert result == height // 4
+    assert rows == sorted(rows, reverse=True)
+    assert max(-np.diff(rows)) < 10
+
+
+@pytest.mark.parametrize("tilt_deg", [40.0, 88.0])
+def test_compute_horizon_y_looking_up_is_below_the_image(tilt_deg):
+    assert _get_horizon_y(tilt_deg) > 400
 
 
 # ---------------------------------------------------------------------------

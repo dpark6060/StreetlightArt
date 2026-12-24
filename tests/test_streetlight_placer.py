@@ -720,3 +720,102 @@ def test_dedupe_streetlights_side_street_near_ramp_uses_width_rule(sample_profil
 
     # Assert
     assert kept == [ramp_light, street_light]
+
+
+# ---------------------------------------------------------------------------
+# Pools along the road, and poles at intersections
+# ---------------------------------------------------------------------------
+
+
+def _place_with(segments, profile, rng):
+    """place_streetlights with every road given the same profile."""
+    with mock.patch(
+        "streets_at_night.placement.streetlight_placer.create_fixture_pool"
+    ) as factory:
+        factory.return_value.pick.return_value = profile
+        return place_streetlights(segments, mock.MagicMock(), rng)
+
+
+def _street(points, road_type=RoadType.RESIDENTIAL, key=None) -> RoadSegment:
+    """An 8 m wide road through (x, y) points."""
+    geometry = np.array([[x, y, 0.0] for x, y in points])
+    return RoadSegment(geometry=geometry, road_type=road_type, width=8.0, road_key=key)
+
+
+def _pool_center(light):
+    return light.position[:2] + np.array(light.illumination.offset)
+
+
+def test_place_lights_on_segment_pool_lies_on_the_road(sample_profile, rng):
+    """Pools stretch along the road and are centered on it, whichever side the pole is on."""
+    # Arrange
+    sample_profile.road_stretch = 1.5
+    seg = _segment(RoadType.MAJOR_ROAD, 8.0, False, sample_profile)
+
+    # Act
+    lights = place_lights_on_segment(seg, rng)
+
+    # Assert
+    assert {round(float(l.position[1])) for l in lights} == {-4, 4}
+    for light in lights:
+        assert light.illumination.direction == pytest.approx((1.0, 0.0))
+        assert light.illumination.stretch == 1.5
+        assert _pool_center(light)[1] == pytest.approx(0.0)
+
+
+@pytest.fixture
+def crossing():
+    """Two named 200 m streets, each in two pieces, crossing at the origin."""
+    return [
+        _street([(-100, 0), (0, 0)], key="A"), _street([(0, 0), (100, 0)], key="A"),
+        _street([(0, -100), (0, 0)], key="B"), _street([(0, 0), (0, 100)], key="B"),
+    ]
+
+
+def test_at_intersections_lights_a_crossing_once_and_divides_each_block(
+    crossing, sample_profile, rng
+):
+    # Arrange
+    sample_profile.at_intersections = True
+    sample_profile.intersection_boost = 2.0
+
+    # Act
+    lights = _place_with(crossing, sample_profile, rng)
+
+    # Assert — one round, brighter pool on the crossing; one light halfway along each block
+    corner = [l for l in lights if l.illumination.direction is None]
+    middle = [l for l in lights if l.illumination.direction is not None]
+    assert len(corner) == 1
+    np.testing.assert_allclose(_pool_center(corner[0]), (0.0, 0.0), atol=1e-9)
+    assert corner[0].illumination_intensity == pytest.approx(1.5)
+    centers = {tuple(int(v) for v in np.round(_pool_center(l))) for l in middle}
+    assert centers == {(-50, 0), (50, 0), (0, -50), (0, 50)}
+    assert all(l.illumination_intensity == 0.75 for l in middle)
+
+
+def test_at_intersections_ignores_driveways(sample_profile, rng):
+    """A driveway splits the road's geometry, but isn't an intersection."""
+    # Arrange
+    sample_profile.at_intersections = True
+    roads = [
+        _street([(0, 0), (30, 0)], key="A"), _street([(30, 0), (150, 0)], key="A"),
+        _street([(30, 0), (30, 20)], RoadType.SERVICE),
+    ]
+
+    # Act
+    lights = _place_with(roads, sample_profile, rng)
+
+    # Assert — 150 m in three 50 m steps
+    assert sorted(round(float(_pool_center(l)[0])) for l in lights) == [50, 100]
+
+
+def test_at_intersections_tags_the_piece_each_light_is_on(crossing, sample_profile, rng):
+    # Arrange
+    sample_profile.at_intersections = True
+
+    # Act
+    lights = _place_with(crossing, sample_profile, rng)
+
+    # Assert
+    on = {tuple(int(v) for v in np.round(_pool_center(l))): l.tag.road for l in lights}
+    assert [on[xy] for xy in ((-50, 0), (50, 0), (0, -50), (0, 50))] == [0, 1, 2, 3]

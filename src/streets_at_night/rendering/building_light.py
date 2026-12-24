@@ -35,6 +35,9 @@ from .illumination_pass import (
     _smoothstep,
     compute_pool_peak,
     effective_pool_radius,
+    get_beam_distance,
+    get_pool_center,
+    get_pool_reach,
 )
 from .raycast import GroundHit
 
@@ -199,7 +202,8 @@ def get_caught_light(points: SurfacePoints, scene: "Scene", camera: Camera) -> n
     for light in scene.lights:
         model = light.illumination
         if isinstance(model, BeamIllumination):
-            groups[model].append(light)
+            direction = None if model.direction is None else (1.0, 0.0)
+            groups[replace(model, direction=direction, offset=(0.0, 0.0))].append(light)
         elif isinstance(model, DirectionalConeIllumination):
             groups[replace(model, direction=(1.0, 0.0))].append(light)
     for model, lights in groups.items():
@@ -222,32 +226,38 @@ def _add_group(
     Args:
         total (np.ndarray): (N, 3) running sum, in the grid's order.
         grid (_PointGrid): Points on walls and roofs.
-        model: The lights' pool model; a headlight cone turned to face east.
+        model: The lights' pool model, turned to face east if it has a direction.
         lights (list[LightSource]): Lights with that model.
         scene (Scene): Scene config.
         camera (Camera): Render camera.
     """
-    reach = np.array([effective_pool_radius(light) for light in lights], dtype=np.float32)
-    positions = np.array([light.position for light in lights], dtype=np.float32)
+    reach = np.array([get_pool_reach(light) for light in lights], dtype=np.float32)
+    radius = np.array([effective_pool_radius(light) for light in lights], dtype=np.float32)
+    positions = np.array(
+        [(*get_pool_center(light), light.position[2]) for light in lights], dtype=np.float32)
     points = grid.points
     cells, near = grid.get_cells_near(positions[:, :2], reach)
     radiance = _get_radiance(lights, np.unique(near), scene, camera)
     bright = radiance[near].any(axis=1)
-    # Heading of each light, to turn its cone east; unused for round pools.
+    # Heading of each light, to turn its pool east; no matter for round pools.
     heading = np.array(
-        [getattr(light.illumination, "direction", (1.0, 0.0)) for light in lights],
-        dtype=np.float32,
-    )
+        [light.illumination.direction or (1.0, 0.0) for light in lights], dtype=np.float32)
     for pixel, light in grid.get_pairs(cells[bright], near[bright]):
         offset = points.xyz[pixel, :2] - positions[light, :2]
         share, spread = _get_surface_share(
             points, pixel, offset, positions[light, 2], isinstance(model, BeamIllumination))
         offset *= spread[:, None]
-        distance = np.hypot(offset[:, 0], offset[:, 1])
-        keep = (share > 0.0) & (distance < reach[light])
+        ahead, aside = heading[light, 0], heading[light, 1]
+        along = offset[:, 0] * ahead + offset[:, 1] * aside
+        across = offset[:, 1] * ahead - offset[:, 0] * aside
+        if isinstance(model, BeamIllumination) and model.direction is not None:
+            distance = get_beam_distance(along, across, model.stretch)
+        else:
+            distance = np.hypot(offset[:, 0], offset[:, 1])
+        keep = (share > 0.0) & (distance < radius[light])
         if not keep.any():
             continue
-        pixel, light, offset, distance = pixel[keep], light[keep], offset[keep], distance[keep]
+        pixel, light, distance = pixel[keep], light[keep], distance[keep]
         if isinstance(model, BeamIllumination):
             # The curve depends only on angles, so it runs on a pole 1 m high.
             falloff = _physical_falloff(
@@ -255,11 +265,7 @@ def _add_group(
                 model.bulb_fraction, model.reflector_falloff,
             )
         else:
-            ahead, aside = heading[light, 0], heading[light, 1]
-            falloff = _directional_cone_falloff(
-                offset[:, 0] * ahead + offset[:, 1] * aside,
-                offset[:, 1] * ahead - offset[:, 0] * aside, model,
-            )
+            falloff = _directional_cone_falloff(along[keep], across[keep], model)
         first = pixel.min()
         amount = (share[keep] * falloff)[:, None] * radiance[light]
         for channel in range(3):

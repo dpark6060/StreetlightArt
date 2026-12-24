@@ -7,6 +7,7 @@ Subcommands:
 """
 
 import argparse
+import copy
 import time
 import typing as t
 from pathlib import Path
@@ -485,7 +486,7 @@ def cmd_preview(args: argparse.Namespace, config: SceneConfig) -> None:
         anim.elapsed_t += dt
 
         for car_pair in scene.car_pairs:
-            car_pair.resolve_facing(scene.camera.get_forward())
+            car_pair.resolve_facing(scene.camera.position)
 
         if haze is not None:
             frame = haze.apply(anim.elapsed_t)
@@ -709,7 +710,7 @@ def cmd_render(
     pass_names = get_export_pass_names(no_lights=no_lights)
 
     for car_pair in scene.car_pairs:
-        car_pair.resolve_facing(scene.camera.get_forward())
+        car_pair.resolve_facing(scene.camera.position)
 
     render_scene_frame_with_progress(scene, backend, passes=export_passes, pass_names=pass_names)
 
@@ -738,7 +739,10 @@ def _render_gpu(
         cache_dir (Path): Region cache directory (elevation tiles).
     """
     from .gpu.city_view import CityView
+    from .gpu.skyline_loader import load_skyline
 
+    scene = copy.copy(scene)
+    scene.buildings = load_skyline(scene, config, scene.camera.target, cache_dir)
     print(f"Rendering on the GPU at {preset.width}×{preset.height}...")
     terrain = load_terrain(config, scene.camera, cache_dir)
     view = CityView(scene, config, "rgba8unorm", terrain)

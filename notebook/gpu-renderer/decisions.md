@@ -6,6 +6,70 @@ tags: [gpu, rendering, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## No distance detail for buildings (2026-12-24, uncommitted)
+
+The user suggested drawing far buildings with fewer polygons, down to a
+rectangle. Measured in Seattle at 3200x1800 (342,374 buildings): 16 ms a frame as
+is, 13 ms with every building a rectangle, 11 ms with none. The most it could
+save is 3 ms, for shapes that visibly change as the camera moves, so it wasn't
+built. The slow part was the light pools ([log](log.md)).
+
+## Two vibes share one shader (2026-12-23, uncommitted)
+
+The user asked for a cyberpunk look from a picture: navy blocks, cyan and orange
+light, red signs. The vaporwave shader already did all but the signs, so both
+looks are one `NeonConfig` with different values. Neon windows hash the wall's
+world position in 9 x 9 x 3.5 m cells, so neighbors share a color and it stays
+put as the camera moves. Cells double in size with each doubling of distance past
+1.5 km, or they would flicker as single pixels.
+
+## Vibes are a second composite (2026-12-23, uncommitted)
+
+The user asked for a mode that shifts every color to a vaporwave picture. It
+recolors the finished frame instead of the config's colors, so no light is
+re-placed and the config never changes. Brightness picks the color along a
+ramp, and warmth picks the ramp: sodium pink, white and blue lamps cyan.
+Rejected: a hue rotation, which leaves the picture's black ground black, and a
+branch in `fs_composite`, which could change the normal image's rounding.
+
+The sun is an angular disc, so it is round and the same size at any resolution,
+fixed in the config camera's compass direction. Building and terrain depth
+hides it.
+
+## Cars move in a compute pass, from distance driven (2026-12-23, uncommitted)
+
+A car's place is a function of how far its traffic class has driven, with no
+other state. Each lane has one pace (within 6% of its class), so gaps hold and
+cars can't collide. Studio adds up speed x time instead of multiplying by the
+clock, so changing a speed doesn't make cars jump. Distance is wrapped per lane
+on the CPU in float64; float32 would lose the motion after hours.
+
+The pass writes the sprite and pool records the existing pipelines read, so
+bridges, hills, shimmer, lit walls and "Match export brightness" work on moving
+cars with no second light path. Headlight pools reaching 0.75 to 1.5 px fade
+out, moving cars only: smaller ones flicker as they cross pixel centers.
+
+Head- or taillights go by each car's own angle to the camera, dimming to nothing
+side on, in stills too. It used to be the camera's look direction for every car.
+No twinkle: the user expects shimmer to cover it.
+
+## Shimmer moves lights, not pixels (2026-12-23, uncommitted)
+
+The live shimmer shifts each light sprite in the vertex shader by the three
+`[heat_haze]` noise layers at its own pixel, scaled by its own distance.
+
+- **Per light, not a warp of the finished frame.** Warping resamples 1 px lamp
+  cores and dims far lights by 3 to 8%. The shimmer was visible almost only on
+  lights anyway, so ground and buildings stay still.
+- **One smooth function of distance**, as in `heat_haze.py`. Stepped distance
+  levels would cost the same and show their edges.
+- **Tiles of 512 px, not the 2048x4096 screens** `animate` uses. Eddies are a few
+  pixels wide and the layers slide apart.
+- **Occlusion is tested where the light really is**, before the shift.
+- **No separate brightness twinkle** (David's call): a sub-pixel shift already
+  makes 1 px cores flicker, and the amount can go above a pixel.
+- Stars don't shimmer, and exports and `render --gpu` are still.
+
 ## Bridges: solved heights, decks as geometry (2026-12-22, uncommitted)
 
 The elevation data is bare earth, so painted bridges lay in the river or on the

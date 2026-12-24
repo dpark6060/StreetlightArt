@@ -32,6 +32,7 @@ from ..models.commercial import (
 from ..models.light_source import LightSource
 from ..models.road_types import RoadType
 from ..models.streetlight import StreetLight, config_to_fixture_profile
+from ..placement.streetlight_placer import MAX_AIM_M
 from ..rendering.building_pass import LitWindow, get_lit_windows
 from ..rendering.window_table import BuildingKeys, build_window_table
 from ..utils.colors import hex_to_rgb
@@ -219,7 +220,9 @@ def _build_poles(
         for i in range(POLE_COUNT):
             position = np.array([i * profile.spacing, POLE_Y, profile.height])
             lights.append(
-                StreetLight.create_from_profile(profile, position, RoadType.RESIDENTIAL)
+                StreetLight.create_from_profile(
+                    profile, position, RoadType.RESIDENTIAL, direction=(1.0, 0.0),
+                    offset=(0.0, MAX_AIM_M))
             )
     else:
         spacing = rng.uniform(
@@ -253,9 +256,9 @@ def _build_car_lights(config: SceneConfig, rng: random.Random) -> t.List[LightSo
     cars = config.lights.cars
 
     front = CarLightPair(np.array([cx + half_length, cy, _CAR_LIGHT_HEIGHT_M]), 0.0, cars, rng)
-    front.resolve_facing(np.array([-1.0, 0.0, 0.0]))
+    front.resolve_facing(np.array([1e6, cy, 0.0]))
     rear = CarLightPair(np.array([cx - half_length, cy, _CAR_LIGHT_HEIGHT_M]), 0.0, cars, rng)
-    rear.resolve_facing(np.array([1.0, 0.0, 0.0]))
+    rear.resolve_facing(np.array([-1e6, cy, 0.0]))
     # get_lights() is (left point, right point, cone carrier); the rear pair's
     # cone would be a second headlight pool, so only its two points are kept.
     return [*front.get_lights(), *rear.get_lights()[:2]]

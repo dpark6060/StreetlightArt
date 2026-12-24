@@ -62,11 +62,21 @@ class BeamIllumination:
             [0, 1]. 1.0 means the bulb is visible across the whole pool.
         reflector_falloff: Fade exponent for the reflector band. 1.0 is a
             gentle smoothstep fade; higher values die off faster.
+        direction: Unit (east, north) direction of the road the light is on, or
+            None for a round pool.
+        stretch: How many times longer the pool is along the road, and how many
+            times narrower across it, so its total light stays the same. Street
+            fixtures throw light along the road this way. Needs a direction.
+        offset: (east, north) meters from the lamp to the pool's center: the arm
+            and tilt that put a roadside lamp's light on the pavement.
     """
 
     beam_angle_deg: float
     bulb_fraction: float = 1.0
     reflector_falloff: float = 1.0
+    direction: t.Optional[t.Tuple[float, float]] = None
+    stretch: float = 1.0
+    offset: t.Tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass(frozen=True)

@@ -16,3 +16,9 @@ struct Frame {
 fn is_behind(depth: f32, scene_depth: f32) -> bool {
     return depth > scene_depth;
 }
+
+// How far the air shifts a light on screen: not at all this close up. The city
+// renderer's is in city_haze.wgsl.
+fn light_shimmer(ndc: vec2<f32>, distance: f32) -> vec2<f32> {
+    return vec2<f32>(0.0);
+}

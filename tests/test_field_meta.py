@@ -25,7 +25,7 @@ from streets_at_night.devmode.field_meta import FieldMeta, get_field_meta, get_f
         ("height_min", 10.0, 0.0, 30.0, False),
         ("spacing_min", 50.0, 1.0, 300.0, False),
         ("separation_max", 5.0, 0.5, 10.0, False),
-        ("density_highway_min", 0.1, 0.0, 0.2, False),
+        ("density_highway", 26.7, 0.0, 100.0, False),
         ("headlight_beam_length", 25.0, 0.0, 80.0, False),
     ],
 )
@@ -50,7 +50,7 @@ def test_get_field_meta_matches_rules(field_name, sample_value, expected_min, ex
         ("spacing_max", "m"),
         ("falloff_distance", "m"),
         ("separation_min", "m"),
-        ("density_highway_min", "m/car"),
+        ("density_highway", "cars/km"),
         ("beam_angle_deg", "deg"),
         ("fov", "deg"),
         ("color_temp_k", "K"),

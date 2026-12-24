@@ -182,3 +182,14 @@ window_color_jitter_k = 250.0
 
 What the photo has and this doesn't: blinds and rooms visible inside a pane,
 heavy piers every few windows, and lit walls that show the frame.
+
+## Pools stretched along the road (2026-12-23, uncommitted)
+
+In the Detroit plane photos street light runs along the road and falls off near
+the curb. The round pool is squeezed across the road and stretched along it by
+one number, `road_stretch`, which keeps the peak and the total light. Rejected:
+cutting the pool off at the curb, since the photos show faint spill on lawns.
+
+The center moves from the pole to the road for every streetlight, also at
+`road_stretch` 1, so looks that don't set the new keys change slightly. A squeezed
+pool centered on the curb would have lit half the road and half the lawn.

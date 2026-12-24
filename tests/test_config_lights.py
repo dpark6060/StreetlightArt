@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from streets_at_night.scene.traffic import TRAFFIC_CLASSES
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.loader import load_config
 from streets_at_night.config.schema import (
@@ -143,26 +144,21 @@ def test_car_taillight_colors_non_empty(loaded_config: SceneConfig):
 
 
 # ---------------------------------------------------------------------------
-# CarConfig — density min < max and positive values
+# CarConfig — traffic settings of every road class
 # ---------------------------------------------------------------------------
 
 
 def test_car_density_values_valid(loaded_config: SceneConfig):
     # Arrange
     cars = loaded_config.lights.cars
-    density_pairs = [
-        (cars.density_highway_min, cars.density_highway_max),
-        (cars.density_major_min, cars.density_major_max),
-        (cars.density_collector_min, cars.density_collector_max),
-        (cars.density_residential_min, cars.density_residential_max),
-        (cars.density_service_min, cars.density_service_max),
-    ]
 
     # Assert
-    for min_val, max_val in density_pairs:
-        assert min_val > 0, f"density min must be positive, got {min_val}"
-        assert max_val > 0, f"density max must be positive, got {max_val}"
-        assert min_val < max_val, f"density min ({min_val}) must be less than max ({max_val})"
+    for name in TRAFFIC_CLASSES:
+        assert getattr(cars, f"density_{name}") > 0
+        assert getattr(cars, f"speed_{name}") > 0
+        lane_gap = 2000.0 / getattr(cars, f"density_{name}")
+        assert 0 < getattr(cars, f"min_gap_{name}") < lane_gap
+        assert 0 <= getattr(cars, f"platoon_{name}") < 1
 
 
 # ---------------------------------------------------------------------------

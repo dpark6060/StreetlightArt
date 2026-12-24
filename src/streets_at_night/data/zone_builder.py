@@ -3,7 +3,8 @@
 Classifies land use polygons by OSM tag, converts geometries from WGS84 to
 ENU metres, and constructs ResidentialZone, CommercialZone, and DarkZone
 objects.  Residential zones include Houses derived from OSM building
-footprints; where footprints are absent a simple grid subdivision is used.
+footprints; where footprints are absent, houses are lined up along the roads,
+or on a simple grid in a zone no local road reaches.
 """
 
 import logging
@@ -21,8 +22,12 @@ from ..camera.coordinates import CoordinateTransformer, wgs84_to_enu_batch
 from ..config.schema import HouseConfig, ZoneColorsConfig, ZoneConfig
 from ..models.color_pool import ColorPool
 from ..models.house import House
+from ..models.road_segment import RoadSegment
 from ..models.zones import CommercialZone, DarkZone, ResidentialZone
 from ..utils.colors import hex_to_rgb
+from .house_lots import build_roadside_houses, drop_overlapping
+from .properties import PropertyBuilder, ServiceRoads
+from .road_lines import RoadLines
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +67,9 @@ _TAG_COLUMNS: t.Tuple[str, ...] = ("landuse", "leisure", "natural", "waterway")
 # under-built zone.
 _MIN_HOUSES_PER_KM2: float = 50.0
 
+# Smallest gap between a synthetic house and the edge of any road.
+_HOUSE_ROAD_GAP_M: float = 5.0
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -74,6 +82,8 @@ def build_zones(
     transformer: CoordinateTransformer,
     zone_config: ZoneConfig,
     rng: random.Random,
+    roads: t.Sequence[RoadSegment] = (),
+    service_roads_gdf: t.Optional[gpd.GeoDataFrame] = None,
 ) -> t.Tuple[t.List[ResidentialZone], t.List[CommercialZone], t.List[DarkZone]]:
     """Build zone objects from OSM land use and building data.
 
@@ -87,6 +97,10 @@ def build_zones(
         transformer (CoordinateTransformer): WGS84 → ENU converter.
         zone_config (ZoneConfig): Zone generation parameters.
         rng (random.Random): Seeded RNG for reproducible house generation.
+        roads (Sequence[RoadSegment]): The scene's roads, in ENU. Synthetic
+            houses line up along them, and they divide commercial zones.
+        service_roads_gdf (GeoDataFrame, optional): Driveways and parking
+            aisles from OSM (WGS84).
 
     Returns:
         Tuple[List[ResidentialZone], List[CommercialZone], List[DarkZone]]:
@@ -97,12 +111,14 @@ def build_zones(
         return [], [], []
 
     classified = _classify_land_use(land_use_gdf)
+    road_lines = RoadLines(roads)
 
     residential = _build_residential_zones(
-        classified["residential"], buildings_gdf, transformer, zone_config.house, rng
+        classified["residential"], buildings_gdf, transformer, zone_config.house, rng, road_lines
     )
     commercial = _build_commercial_zones(
-        classified["commercial"], buildings_gdf, transformer
+        classified["commercial"], buildings_gdf, transformer,
+        PropertyBuilder(road_lines, _convert_service_roads(service_roads_gdf, transformer)),
     )
     dark = _build_dark_zones(classified, transformer, zone_config.colors)
 
@@ -192,6 +208,7 @@ def _build_residential_zones(
     transformer: CoordinateTransformer,
     house_config: HouseConfig,
     rng: random.Random,
+    roads: RoadLines,
 ) -> t.List[ResidentialZone]:
     """Build ResidentialZone objects from classified OSM rows.
 
@@ -201,6 +218,7 @@ def _build_residential_zones(
         transformer (CoordinateTransformer): WGS84 → ENU converter.
         house_config (HouseConfig): House generation parameters.
         rng (random.Random): Seeded RNG passed through to House construction.
+        roads (RoadLines): The scene's roads.
 
     Returns:
         List[ResidentialZone]: One zone per input polygon (MultiPolygons are
@@ -213,7 +231,7 @@ def _build_residential_zones(
             continue
         for polygon in _iter_polygons(geom):
             zone = _build_one_residential_zone(
-                polygon, buildings_gdf, transformer, house_config, rng
+                polygon, buildings_gdf, transformer, house_config, rng, roads
             )
             zones.extend(_as_list(zone))
     return zones
@@ -225,6 +243,7 @@ def _build_one_residential_zone(
     transformer: CoordinateTransformer,
     house_config: HouseConfig,
     rng: random.Random,
+    roads: RoadLines,
 ) -> t.Optional[ResidentialZone]:
     """Build a single ResidentialZone from one WGS84 polygon.
 
@@ -237,6 +256,7 @@ def _build_one_residential_zone(
         transformer (CoordinateTransformer): WGS84 → ENU converter.
         house_config (HouseConfig): House generation parameters.
         rng (random.Random): Seeded RNG.
+        roads (RoadLines): The scene's roads.
 
     Returns:
         ResidentialZone or None: None if ENU conversion fails.
@@ -252,7 +272,9 @@ def _build_one_residential_zone(
     houses = _build_houses_from_footprints(enu_footprints, house_config, rng, color_pool)
 
     if _needs_synthetic_lots(houses, enu_boundary):
-        synthetic_footprints = _build_synthetic_lots(enu_boundary, house_config, enu_footprints)
+        synthetic_footprints = _build_synthetic_lots(
+            enu_boundary, house_config, roads, enu_footprints
+        )
         houses.extend(
             _build_houses_from_footprints(synthetic_footprints, house_config, rng, color_pool)
         )
@@ -311,18 +333,21 @@ def _build_houses_from_footprints(
 def _build_synthetic_lots(
     zone_boundary: Polygon,
     house_config: HouseConfig,
+    roads: RoadLines,
     existing_footprints: t.Optional[t.List[Polygon]] = None,
 ) -> t.List[Polygon]:
-    """Subdivide a zone boundary into synthetic rectangular house footprints.
+    """Fill a zone with synthetic rectangular house footprints.
 
-    Uses a simple grid of lots based on lot_width and lot_depth from config.
+    Houses line both sides of the zone's local roads. A zone none of them
+    reaches gets a simple grid of lots based on lot_width and lot_depth.
     Only lots whose centroid falls inside the zone boundary are kept, and
-    lots that intersect an existing OSM building footprint are dropped so
-    synthetic lots only fill unoccupied space.
+    lots on or right beside a road, or that intersect an existing OSM building
+    footprint, are dropped so synthetic lots only fill unoccupied space.
 
     Args:
         zone_boundary (Polygon): Zone boundary polygon in ENU metres.
         house_config (HouseConfig): Lot dimensions and footprint coverage ratio.
+        roads (RoadLines): The scene's roads.
         existing_footprints (List[Polygon], optional): Real OSM footprints
             already placed in this zone. Synthetic lots overlapping any of
             these are skipped.
@@ -335,9 +360,12 @@ def _build_synthetic_lots(
     lot_d = house_config.lot_depth
     coverage = house_config.footprint_coverage
 
-    candidate_lots = _grid_lots(min_x, min_y, max_x, max_y, lot_w, lot_d, coverage)
-    contained_lots = _filter_lots_within_boundary(candidate_lots, zone_boundary)
-    return _filter_lots_avoiding_footprints(contained_lots, existing_footprints or [])
+    roadside = build_roadside_houses(zone_boundary, house_config, roads)
+    candidate_lots = roadside or _grid_lots(min_x, min_y, max_x, max_y, lot_w, lot_d, coverage)
+    lots = _filter_lots_within_boundary(candidate_lots, zone_boundary)
+    lots = [lot for lot, clear in zip(lots, roads.are_clear(lots, _HOUSE_ROAD_GAP_M)) if clear]
+    lots = _filter_lots_avoiding_footprints(lots, existing_footprints or [])
+    return drop_overlapping(lots) if roadside else lots
 
 
 def _filter_lots_within_boundary(
@@ -484,6 +512,7 @@ def _build_commercial_zones(
     rows: t.List[t.Any],
     buildings_gdf: gpd.GeoDataFrame,
     transformer: CoordinateTransformer,
+    property_builder: PropertyBuilder,
 ) -> t.List[CommercialZone]:
     """Build CommercialZone objects from classified OSM rows.
 
@@ -491,6 +520,7 @@ def _build_commercial_zones(
         rows (List): GeoDataFrame rows with commercial land use geometry.
         buildings_gdf (GeoDataFrame): All building footprints (WGS84).
         transformer (CoordinateTransformer): WGS84 → ENU converter.
+        property_builder (PropertyBuilder): Splits each zone into properties.
 
     Returns:
         List[CommercialZone]: One zone per input polygon.
@@ -501,7 +531,9 @@ def _build_commercial_zones(
         if geom is None:
             continue
         for polygon in _iter_polygons(geom):
-            zone = _build_one_commercial_zone(polygon, buildings_gdf, transformer)
+            zone = _build_one_commercial_zone(
+                polygon, buildings_gdf, transformer, property_builder
+            )
             zones.extend(_as_list(zone))
     return zones
 
@@ -510,6 +542,7 @@ def _build_one_commercial_zone(
     wgs84_polygon: Polygon,
     buildings_gdf: gpd.GeoDataFrame,
     transformer: CoordinateTransformer,
+    property_builder: PropertyBuilder,
 ) -> t.Optional[CommercialZone]:
     """Build a single CommercialZone from one WGS84 polygon.
 
@@ -517,6 +550,7 @@ def _build_one_commercial_zone(
         wgs84_polygon (Polygon): Zone boundary polygon in WGS84 lon/lat.
         buildings_gdf (GeoDataFrame): All building footprints (WGS84).
         transformer (CoordinateTransformer): WGS84 → ENU converter.
+        property_builder (PropertyBuilder): Splits the zone into properties.
 
     Returns:
         CommercialZone or None: None if ENU conversion fails.
@@ -533,7 +567,30 @@ def _build_one_commercial_zone(
         boundary=enu_boundary,
         building_footprints=enu_footprints,
         parking_areas=parking_areas,
+        properties=property_builder.build(enu_boundary, enu_footprints),
     )
+
+
+def _convert_service_roads(
+    service_roads_gdf: t.Optional[gpd.GeoDataFrame], transformer: CoordinateTransformer
+) -> ServiceRoads:
+    """Convert service ways to ENU lines, telling parking aisles from the rest.
+
+    Args:
+        service_roads_gdf (GeoDataFrame or None): Lines with a ``service`` tag (WGS84).
+        transformer (CoordinateTransformer): WGS84 → ENU converter.
+
+    Returns:
+        ServiceRoads: The lines; none when there is no data.
+    """
+    if service_roads_gdf is None or service_roads_gdf.empty:
+        return ServiceRoads.empty()
+    geometries = service_roads_gdf.geometry.to_numpy()
+    lengths = shapely.get_num_coordinates(geometries)
+    coords = shapely.get_coordinates(geometries)
+    enu = wgs84_to_enu_batch(transformer, coords[:, 1], coords[:, 0], alt_m=0.0)[:, :2]
+    lines = [shapely.linestrings(points) for points in _split_by_lengths(enu, list(lengths))]
+    return ServiceRoads(lines, (service_roads_gdf["service"] == "parking_aisle").to_numpy())
 
 
 def _build_parking_areas(

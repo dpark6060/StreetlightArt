@@ -109,7 +109,7 @@ def run_render(
     preset = config.quality_presets[quality]
     backend = PillowBackend(preset.width, preset.height)
     for car_pair in scene.car_pairs:
-        car_pair.resolve_facing(scene.camera.get_forward())
+        car_pair.resolve_facing(scene.camera.position)
 
     passes = get_export_passes(cache_dir, no_lights=False, quality_preset=preset)
     names = get_export_pass_names(no_lights=False)

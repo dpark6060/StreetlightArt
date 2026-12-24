@@ -1,0 +1,30 @@
+seed = 42
+region_name = "chicago"
+look = "looks/night_v2.toml"
+
+# The Loop from over Lake Michigan.
+[camera]
+lat = 41.873
+lon = -87.594
+altitude_ft = 1500.0
+target_lat = 41.8815
+target_lon = -87.632
+target_altitude_ft = 650.0
+fov = 50.0
+near = 50.0
+far = 60000.0
+
+[bounds]
+north = 41.95
+south = 41.81
+east = -87.59
+west = -87.76
+
+[terrain]
+enabled = false
+vertical_exaggeration = 1.0
+
+[skyline]
+enabled = true
+radius_km = 3.0
+lidar = true

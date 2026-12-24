@@ -20,10 +20,12 @@ from ..config.schema import SceneConfig
 from ..models.road_types import RoadType
 from ..models.terrain import Terrain
 from ..rendering.color_space import srgb255_to_linear
+from ..rendering.window_table import BuildingKeys
 from ..scene.bridge_decks import BridgeDecks, build_bridge_decks
 from ..scene.ground_tiles import _get_zone_yard_color
 from ..utils.colors import hex_to_rgb
 from .deck_buffers import DECK_FLOATS, build_deck_triangles, get_painted_edges
+from .mesh_buffers import find_walls, split_meshes
 
 # Zone triangle vertex: map position (2, clip space of the zone map) + linear color (3).
 ZONE_FLOATS: int = 5
@@ -46,6 +48,9 @@ ROAD_CELL_PADDING_M: float = 48.0
 # Walls reach this far below the lowest ground under the footprint, so a slope
 # between footprint corners never shows a gap under a wall.
 WALL_SINK_M: float = 1.0
+
+# Mesh corners this close to the building's base stand on the ground.
+_ON_GROUND_M: float = 0.1
 
 # Zone color map: target texel size, capped by the GPU's default texture limit.
 ZONE_TEXEL_M: float = 2.0
@@ -118,6 +123,7 @@ class CityGeometry:
         wall_vertices: (W,) WALL_VERTEX_DTYPE wall triangles.
         walls: (K, WALL_FLOATS) per-wall records.
         building_points: (B, 3) each building's centroid at its base height.
+        building_keys: What the window table needs to know of the same buildings.
         decks: Roads raised off the terrain at bridges; none when [terrain] is off.
         deck_triangles: (D, DECK_FLOATS) triangles of those roads.
     """
@@ -131,6 +137,7 @@ class CityGeometry:
     wall_vertices: np.ndarray
     walls: np.ndarray
     building_points: np.ndarray
+    building_keys: BuildingKeys
     decks: BridgeDecks
     deck_triangles: np.ndarray
 
@@ -165,6 +172,7 @@ def build_city_geometry(scene: t.Any, config: SceneConfig, terrain: Terrain) -> 
         wall_vertices=wall_vertices,
         walls=walls,
         building_points=points,
+        building_keys=BuildingKeys.from_buildings(scene.buildings),
     )
 
 
@@ -369,7 +377,8 @@ def _buildings(
     """Wall triangles + per-wall records, roof triangles, and base points.
 
     Args:
-        buildings (list[Building]): Scene buildings (CCW footprints).
+        buildings (list[Building]): Scene buildings (CCW footprints), boxes
+            and meshes in any order.
         config (SceneConfig): Working config (building colors, shade).
         terrain (Terrain): Ground the buildings stand on.
 
@@ -384,6 +393,36 @@ def _buildings(
             np.zeros((0, ROOF_FLOATS), dtype=np.float32),
             np.zeros((0, 3), dtype=np.float64),
         )
+    boxes = [i for i, b in enumerate(buildings) if b.mesh is None]
+    meshes = [i for i, b in enumerate(buildings) if b.mesh is not None]
+    parts = []
+    if boxes:
+        parts.append(_boxes([buildings[i] for i in boxes], np.array(boxes), config, terrain))
+    if meshes:
+        parts.append(_meshes([buildings[i] for i in meshes], np.array(meshes), config, terrain))
+    if len(parts) == 1:
+        return parts[0]
+    (vertices, walls, roofs, points), (more_vertices, more_walls, more_roofs, more_points) = parts
+    more_vertices["wall"] += len(walls)
+    all_points = np.empty((len(buildings), 3), dtype=np.float64)
+    all_points[boxes], all_points[meshes] = points, more_points
+    return (
+        np.concatenate([vertices, more_vertices]), np.concatenate([walls, more_walls]),
+        np.concatenate([roofs, more_roofs]), all_points,
+    )
+
+
+def _boxes(
+    buildings: t.List[t.Any], indices: np.ndarray, config: SceneConfig, terrain: Terrain
+) -> t.Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """As _buildings, for buildings drawn as their footprint pulled up to their height.
+
+    Args:
+        buildings (list[Building]): The buildings.
+        indices (np.ndarray): (B,) each one's place in the scene's list.
+        config (SceneConfig): Working config.
+        terrain (Terrain): Ground the buildings stand on.
+    """
     cfg = config.buildings
     wall_color = np.array(srgb255_to_linear(hex_to_rgb(cfg.wall_color)), dtype=np.float32)
     roof_color = np.array(srgb255_to_linear(hex_to_rgb(cfg.roof_color)), dtype=np.float32)
@@ -413,8 +452,8 @@ def _buildings(
     walls = np.zeros((len(p0), WALL_FLOATS), dtype=np.float32)
     walls[:, 0:3] = wall_color[None, :] * shade[:, None]
     walls[:, 3] = length
-    # Index into the window table built over the same building list.
-    walls[:, 4] = building_index.view(np.float32)
+    # Index into the window table built over the scene's building list.
+    walls[:, 4] = indices.astype(np.uint32)[building_index].view(np.float32)
     walls[:, 5] = edge_index
     walls[:, 6] = np.arctan2(normal[:, 1], normal[:, 0])
     walls[:, 8:10] = wall_centroids
@@ -433,6 +472,53 @@ def _buildings(
     wall_vertices["wall"] = np.repeat(np.arange(n, dtype=np.uint32), 6)
 
     roofs = _roofs(buildings, bases, roof_color)
+    return wall_vertices, walls, roofs, np.c_[centroids, bases]
+
+
+def _meshes(
+    buildings: t.List[t.Any], indices: np.ndarray, config: SceneConfig, terrain: Terrain
+) -> t.Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """As _boxes, for buildings with a mesh."""
+    cfg = config.buildings
+    wall_color = np.array(srgb255_to_linear(hex_to_rgb(cfg.wall_color)), dtype=np.float32)
+    roof_color = np.array(srgb255_to_linear(hex_to_rgb(cfg.roof_color)), dtype=np.float32)
+    triangles, owner, is_wall, normals = split_meshes([b.mesh for b in buildings])
+    ground = terrain.get_heights(triangles[..., :2].reshape(-1, 2)).reshape(-1, 3).min(axis=1)
+    bases = np.full(len(buildings), np.inf)
+    np.minimum.at(bases, owner, ground)
+    centroids = np.array([b.centroid for b in buildings], dtype=np.float64)
+    placed = triangles.copy()
+    placed[..., 2] += bases[owner][:, None]
+
+    wall_owner = owner[is_wall]
+    wall, distance, length, sample = find_walls(
+        triangles[is_wall], wall_owner, normals[is_wall])
+    building = wall_owner[sample]
+    normal = normals[is_wall][sample]
+    alignment = np.maximum(0.0, normal[:, :2] @ _MOON_DIRECTION_2D)
+    shade = (1.0 - cfg.face_shade_strength) + cfg.face_shade_strength * alignment
+    walls = np.zeros((max(len(length), 1), WALL_FLOATS), dtype=np.float32)
+    if len(length):
+        walls[:, 0:3] = wall_color[None, :] * shade[:, None]
+        walls[:, 3] = length
+        walls[:, 4] = indices.astype(np.uint32)[building].view(np.float32)
+        walls[:, 5] = np.arange(len(building)) - np.searchsorted(building, building)
+        walls[:, 6] = np.arctan2(normal[:, 1], normal[:, 0])
+        walls[:, 8:10] = centroids[building]
+        walls[:, 10] = bases[building]
+    corners = placed[is_wall].reshape(-1, 3)
+    on_ground = triangles[is_wall][..., 2].reshape(-1) < _ON_GROUND_M
+    corners[on_ground, 2] -= WALL_SINK_M
+    wall_vertices = np.zeros(len(corners), dtype=WALL_VERTEX_DTYPE)
+    wall_vertices["pos"] = corners
+    wall_vertices["u"] = distance.reshape(-1)
+    wall_vertices["wall"] = np.repeat(wall, 3)
+
+    top = placed[~is_wall].reshape(-1, 3)
+    roofs = np.empty((len(top), ROOF_FLOATS), dtype=np.float32)
+    roofs[:, 0:3] = top
+    roofs[:, 3:6] = roof_color
+    roofs[:, 6:8] = centroids[np.repeat(owner[~is_wall], 3)]
     return wall_vertices, walls, roofs, np.c_[centroids, bases]
 
 

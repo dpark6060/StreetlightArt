@@ -39,6 +39,9 @@ class FixtureProfile:
             (-1 when built directly, not picked from a pool).
         bulb_fraction: Bulb cutoff radius as a fraction of the beam radius.
         reflector_falloff: Fade exponent for the reflector band past the bulb cutoff.
+        road_stretch: How many times longer pools are along the road (see BeamIllumination).
+        at_intersections: Poles stand at intersections and divide each block evenly.
+        intersection_boost: Times the ground light of a pole at an intersection.
     """
 
     fixture_color: t.Tuple[int, int, int]
@@ -52,6 +55,9 @@ class FixtureProfile:
     bulb_fraction: float = 1.0
     reflector_falloff: float = 1.0
     pool_index: int = -1
+    road_stretch: float = 1.0
+    at_intersections: bool = False
+    intersection_boost: float = 1.0
 
 
 # Core disc radius (m) of every streetlight.
@@ -131,6 +137,8 @@ class StreetLight:
         fixture_profile: FixtureProfile,
         position: np.ndarray,
         road_type: RoadType,
+        direction: t.Optional[t.Tuple[float, float]] = None,
+        offset: t.Tuple[float, float] = (0.0, 0.0),
     ) -> LightSource:
         """Create a LightSource from a FixtureProfile and world position.
 
@@ -141,21 +149,29 @@ class StreetLight:
                 The z component should reflect the pole height.
             road_type (RoadType): The road type this light belongs to.
                 Stored for context but does not alter the created LightSource.
+            direction (tuple[float, float], optional): Unit direction of the road,
+                which the pool stretches along. None is a pole at an intersection:
+                a round pool, times the profile's intersection_boost.
+            offset (tuple[float, float]): From the pole to the pool's center.
 
         Returns:
             LightSource: A fully configured light ready for rendering.
         """
+        boost = fixture_profile.intersection_boost if direction is None else 1.0
         return LightSource(
             position=position,
             color=fixture_profile.fixture_color,
             brightness=fixture_profile.brightness,
             size=STREETLIGHT_CORE_SIZE_M,
             glow_radius=fixture_profile.glow_radius,
-            illumination_intensity=fixture_profile.illumination_intensity,
+            illumination_intensity=fixture_profile.illumination_intensity * boost,
             illumination=BeamIllumination(
                 fixture_profile.beam_angle_deg,
                 fixture_profile.bulb_fraction,
                 fixture_profile.reflector_falloff,
+                direction,
+                fixture_profile.road_stretch if direction is not None else 1.0,
+                offset,
             ),
             tag=LightTag(
                 "streetlight",
@@ -258,4 +274,7 @@ def config_to_fixture_profile(
         side=cfg.side,
         bulb_fraction=cfg.bulb_fraction,
         reflector_falloff=cfg.reflector_falloff,
+        road_stretch=cfg.road_stretch,
+        at_intersections=cfg.at_intersections,
+        intersection_boost=cfg.intersection_boost,
     )

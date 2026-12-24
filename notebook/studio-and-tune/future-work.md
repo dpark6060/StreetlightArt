@@ -42,8 +42,7 @@ timestamp: 2026-10-21T00:00:00Z
   value; picks are per road (`road_key`) now (`studio_spec.py`,
   `_LAMP_BRIGHTNESS_TIP`).
 - **Ramp colors.** The user wants to adjust the highway-ramp pool in Studio.
-- **Baked-for-config-camera items.** Car head/tail facing and the ground disc
-  don't follow the orbit camera.
+- **Baked for the config camera.** The ground disc doesn't follow the orbit camera.
 - **Drag frame rate.** Camera moves re-run the light evaluation, about 20 fps.
 
 ## Ideas

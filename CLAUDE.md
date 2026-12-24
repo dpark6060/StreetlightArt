@@ -15,7 +15,7 @@ Renders an aerial night view of San Bernardino, CA using OpenStreetMap road data
 
 7. **`tune`** — Opens a separate real-time GPU window (`gpu/tune_app.py`, wgpu on Metal + rendercanvas/glfw + imgui) with a human-scale scene: an E-W road, a small shop with lit windows/sign/storefronts, a 4.7 m car, a 1.75 m person, and 4 poles at the selected fixture's sampled spacing. Panel tabs: Road / Commercial (streetlight pools, parking — picking one mounts it on the poles — head/taillights), Building (window globals and the shop's resolved window style via the `gpu/ui` inspector, then signs, storefronts), Scene (illumination brightness, knee, grade, glow shape). Drag orbits, shift+drag pans, scroll zooms, R resets. Save writes via `config_writer`. The light math is a WGSL port of the CPU passes; `tests/test_gpu_parity.py` renders on the GPU and compares against the numpy functions (skipped without a wgpu adapter).
 
-8. **`studio`** — GPU Studio (`gpu/studio_app.py`): the whole city rendered live on the GPU, starting at the config camera (`OrbitCamera.from_camera`; drag orbits, shift+drag pans, scroll zooms, limits 2× near to far/2, no reset key, view is never saved to TOML; over terrain `OrbitCamera.set_terrain` puts the pivot on the ground at the view center, pans follow the ground, and the eye stays a near-plane distance above it), with every setting in a main menu bar (Adobe-style): File (Save, Save As via a native non-blocking dialog `gpu/ui/save_dialog.py`, Export), Edit (Undo: last 10 changes, one change = one press-to-release gesture, whole-config snapshots restored in place, `gpu/ui/history.py`), one menu per settings category (Streetlights > road class > All pools / Unlit share / Pool N, Commercial, Cars, Buildings incl. Windows, Ground incl. Terrain, Scene), View (view quality, Match export brightness), Window (close all panels), and a status bar along the bottom. File and Edit items have shortcuts shown beside them (Cmd+S Save, Cmd+Shift+S Save As, Cmd+E Export, Cmd+Z Undo; Ctrl off macOS): each is a `MenuAction` in `gpu/ui/shortcuts.py`, so the keys share the item's enabled state, and a chord an active text field uses (Cmd+Z) stays with the field. Each item opens a floating settings panel; several can be open and they dock together (ImGui docking). Each panel has a Revert button that copies its own fields back from a config copy taken when the panel opened (`PanelEntry.revert`); a Revert is one undoable change. Catalog: `gpu/studio_menus.py`; most panels are hand-written sections (`gpu/studio_spec.py`: every field has a control, range, tooltip, and a work tag); window panels are drawn by the generic `gpu/ui` inspector from `ui(...)` metadata on the schema fields. Edits re-render immediately; light value edits re-evaluate the `LightTable` (~40 ms); window style edits re-evaluate the `WindowTable` (~50 ms); spacing/weights/density/palettes re-place lights in the background (~3 s); baked colors rebuild GPU geometry in the background. Streetlight classes have an "All pools" section that writes only the edited field to every pool. Placement/geometry jobs are debounced 0.35 s and run one at a time. A Low/High "View quality" combo picks point-sampled vs area-integrated windows. View > Match export brightness (off by default; session only, not saved, not an undo step) passes the export width to `CityView.draw` as `reference_width`, so light cores, glows and the horizon glow band add the share of the frame's light they have in the export; off, the live view is brighter than the export because of the 1 px core floor. Export and `render --gpu` never set it. Save goes through `write_config`; Export renders the current orbit view at the `--quality` preset (default `high`, always High view quality) to `output/<region>_studio_<timestamp>.png`. Camera moves re-run the light eval (~20 fps dragging); car facing and the ground disc stay baked for the config camera.
+8. **`studio`** — GPU Studio (`gpu/studio_app.py`): the whole city rendered live on the GPU, starting at the config camera (`OrbitCamera.from_camera`; drag orbits, shift+drag pans, scroll zooms, limits 2× near to far/2, no reset key, view is never saved to TOML; over terrain `OrbitCamera.set_terrain` puts the pivot on the ground at the view center, pans follow the ground, and the eye stays a near-plane distance above it), with every setting in a main menu bar (Adobe-style): File (Save, Save As via a native non-blocking dialog `gpu/ui/save_dialog.py`, Export), Edit (Undo: last 10 changes, one change = one press-to-release gesture, whole-config snapshots restored in place, `gpu/ui/history.py`), one menu per settings category (Streetlights > road class > All pools / Unlit share / Pool N, Commercial, Cars, Buildings incl. Windows, Ground incl. Terrain, Scene), View (view quality, Match export brightness, Shimmer, Moving cars, Vibe panels, and a Camera panel with editable coordinates, altitude, heading, tilt, fov), Window (close all panels), and a status bar along the bottom. File and Edit items have shortcuts shown beside them (Cmd+S Save, Cmd+Shift+S Save As, Cmd+E Export, Cmd+Z Undo; Ctrl off macOS): each is a `MenuAction` in `gpu/ui/shortcuts.py`, so the keys share the item's enabled state, and a chord an active text field uses (Cmd+Z) stays with the field. Each item opens a floating settings panel; several can be open and they dock together (ImGui docking). Each panel has a Revert button that copies its own fields back from a config copy taken when the panel opened (`PanelEntry.revert`); a Revert is one undoable change. Catalog: `gpu/studio_menus.py`; most panels are hand-written sections (`gpu/studio_spec.py`: every field has a control, range, tooltip, and a work tag); window panels are drawn by the generic `gpu/ui` inspector from `ui(...)` metadata on the schema fields. Edits re-render immediately; light value edits re-evaluate the `LightTable` (~40 ms); window style edits re-evaluate the `WindowTable` (~50 ms); spacing/weights/density/palettes re-place lights in the background (~3 s); baked colors rebuild GPU geometry in the background. Streetlight classes have an "All pools" section that writes only the edited field to every pool. Placement/geometry jobs are debounced 0.35 s and run one at a time. A Low/High "View quality" combo picks point-sampled vs area-integrated windows. View > Match export brightness (off by default; session only, not saved, not an undo step) passes the export width to `CityView.draw` as `reference_width`, so light cores, glows and the horizon glow band add the share of the frame's light they have in the export; off, the live view is brighter than the export because of the 1 px core floor. Export and `render --gpu` never set it. View > Shimmer (off by default; session only) runs the live light shimmer; Scene > Shimmer panels edit `[heat_haze]`. View > Moving cars (off by default; session only) drives the cars; Cars > Traffic has Density, Speed and Gaps panels per road class. Save goes through `write_config`; Export renders the current orbit view at the `--quality` preset (default `high`, always High view quality) to `output/<region>_studio_<timestamp>.png`. Camera moves re-run the light eval (~20 fps dragging); the ground disc stays baked for the config camera.
 
 9. **`render --gpu`** — the same GPU city renderer as a CLI export from the config camera (8K Rochester ≈ 11 s including scene load). Rejects `--no-lights`. With `[terrain] enabled`, `render` without `--gpu` exits (the CPU renderer is always flat).
 
@@ -28,8 +28,13 @@ Renders an aerial night view of San Bernardino, CA using OpenStreetMap road data
 - Flat map capped at 8000px in either dimension; resolution auto-scales coarser if exceeded
 - Zones, streetlights, cars, commercial lights, atmosphere, and heat haze are all implemented (not stubs); houses render as extruded building geometry with lit windows (`models/building.py`, `placement/building_builder.py`, `rendering/building_pass.py`) rather than point lights, with a single-row window fallback for one-story heights; `zone_builder.py` builds residential/commercial/dark zones from OSM land use + building footprints, `RoadSegment.fixture_profile` drives streetlight sampling
 - Streetlight fixture picks are per road, not per segment: `place_streetlights` shares one `FixturePool.pick()` per `(road_type, road_key)`, where `road_key` is the first OSM `ref` route (split on `;`), else `name`, else None (`scene_builder._road_keys`). Unkeyed segments (most ramps) still pick individually
+- Streetlight pools are centered on the road (`BeamIllumination.offset`, up to 4 m from the pole) and stretched along it by the profile's `road_stretch` (`direction`, `stretch`; equal light, 1 = round). Profiles with `at_intersections` go through `_place_lights_by_block`: roads joined with `build_car_roads`, one round pool per crossing times `intersection_boost`, blocks divided evenly. A streetlight with no direction is an intersection pole. The shape math is `get_beam_distance` (`illumination_pass.py`) and `beam_distance` (`pool_falloff.wgsl`)
+- Wall lights: `commercial_placer.place_wall_lights` rings low commercial buildings (`zone_class` commercial, height and area limits in `[lights.commercial] wall_light_*`) with evenly spaced lamps; color, brightness, height and spacing are picked once per building
+- Parking lots: with `[lights.commercial] parking_by_property` (on in `looks/night_v2.toml`) `data/properties.py` splits commercial zones into `CommercialZone.properties` by road and nearest building, and `placement/parking_placer.py` gives most of them a lot beside the building plus a dark/yard/driveway mix for the rest. Off: `place_parking_grid` over `parking_areas`. Driveways and parking aisles come from `osm_loader.load_service_roads` (own `service_roads_*.gpkg`); nothing draws them
+- Synthetic houses line the local roads at `zones.house.setback` (`data/house_lots.py`), never closer than 5 m to a road's edge; a zone without local roads gets the grid
+- `compute_horizon_y` can return a row off the image (negative when looking down); don't clamp it, the glow band and stars rely on it
 - One-way handling: `RoadSegment.oneway`; cars obey it and drive on the right; one-way highway carriageways and ramps light only the right (outer) edge. A dedupe pass drops poles within 0.6 × road width of an already-placed pole
-- Built scenes are cached on disk (`scene/scene_cache.py`), keyed on seed, region, bounds, origin, `[lights]`, `[zones]`, `[buildings]`, and the OSM gpkg signatures (not `[windows]`, `[terrain]` or `buildings.reflectance`). Bump `SCENE_CACHE_VERSION` when placement logic changes output for the same inputs
+- Built scenes are cached on disk (`scene/scene_cache.py`), keyed on seed, region, bounds, origin, `[lights]`, `[zones]`, `[buildings]`, and the OSM gpkg signatures (not `[windows]`, `[terrain]`, `buildings.reflectance` or car speeds). Bump `SCENE_CACHE_VERSION` when placement logic changes output for the same inputs
 - Terrain (GPU only, `[terrain]`, a place key): the Scene stays flat (placed heights are above the ground); the GPU stands it on a `Terrain` (`models/terrain.py`, heights in m above sea level on a 2048² grid over camera ± far, interpolated on the same triangles the GPU draws). `scene_loader.load_terrain` returns flat ground when off, else elevation from public Terrarium tiles (`data/elevation_loader.py`, cached under `<cache>/terrain/`) × vertical exaggeration. The terrain shader (`gpu/shaders/city_terrain.wgsl`) draws the grid and paints each pixel from a top-down zone color map plus road segments found through a cell grid, so roads on the ground are never separate geometry (no z-fighting). Albedo alpha 1 marks ground; pool decals are front-face boxes around each pool lit only on ground pixels. Buildings stand on the lowest ground under their footprint (walls sink 1 m); `LightTable.ground_z` lifts lights. The animate heat-haze depth and Studio's orbit pivot trace the same `Terrain` (`rendering/terrain_raycast.py`). The CPU renderer, preview and devmode stay flat; tunnels are painted on the surface
 - Bridges (GPU, only with `[terrain]` on; terrain off paints them like any road): `osm_loader.load_bridges` reads unmerged `bridge`/`layer` pieces into their own `bridges_*.gpkg` (rebuilt offline from the saved osmnx response; the roads gpkg is untouched), `data/bridge_spans.py` matches them to each road's points as `RoadSegment.bridge_spans`. `scene/bridge_decks.py` solves heights: straight between abutments, 6.5 m over whatever is crossed, stacked by layer, ≤ 6% extra climb, which also lifts the roads leading up to a bridge. `gpu/deck_buffers.py` draws raised roads as decks. Streetlights and cars carry their road's index (`LightTag.road`, `CarLightPair.road`) so `LightTable` stands them on the deck. Deck tops write albedo alpha 1 + raised share (1.5 to 3.5 m up), which keeps pools on the surface their light stands on. Scenes without decks use the original decal shader entry point, so flat exports stay pixel-identical
 - Buildings catch light (`[buildings] reflectance`, 0 to 1, default 0.4) from streetlight, parking and headlight pools: walls facing a light, roofs under one. Same math in `rendering/building_light.py` (CPU) and `building_match` in `city_decals.wgsl` (GPU); `tests/test_city_gpu.py` compares them. At 0 both renderers take the old code path and give the old image exactly: the GPU picks its decal pipeline by it (`CityRenderer._get_decal_pipeline`), and buildings write albedo alpha 3 (roof) or 8 + facing angle (wall) only above 0. Above 0 the CPU also stops ground pools from showing through buildings. Devmode and `tune` don't light buildings
@@ -40,6 +45,13 @@ Renders an aerial night view of San Bernardino, CA using OpenStreetMap road data
 - Export lighting is a linear-HDR pipeline: light contributions accumulate unclamped in a float32 linear buffer (`PillowBackend._light`), and a single compositor pass at the end applies exposure, ACES tone mapping, and sRGB encoding — intermediate passes never clamp
 - Atmosphere includes airlight/extinction: the same `falloff_distance` extinction coefficient that dims lights with range also drives a depth-based airlight veil in `atmosphere_pass.py`
 - Streetlight ground pools can be "physical" (derived from pole height + `beam_angle_deg`, when both are set) or a legacy authored two-zone cone (inner flat zone + falloff curve), selected per-fixture in `illumination_pass.py`
+- Live shimmer (GPU, Studio only): `CityView.draw(shimmer_time=...)` shifts each light sprite by the `[heat_haze]` noise at its pixel, scaled by its distance (`gpu/haze_buffers.py`, `light_shimmer` in `city_haze.wgsl`; `tune`'s `common.wgsl` has a stub that returns 0). Without a time, frames are pixel-identical to a still
+- Traffic: `scene/car_roads.py` joins road pieces of one class, `road_key` and one-way flag into whole roads (`CarRoads`); `car_placer.py` fills two lanes per road with Cowan M3 gaps from `[lights.cars]` `density_/min_gap_/platoon_<class>` and returns `(lights, pairs, Traffic)`. Old `density_*_min/_max` spacings convert to cars per km per file in `layers.read_toml`. A car shows head- or taillights by its own angle to the camera (`models/car.get_facing`, stills too)
+- Moving cars (GPU, Studio only): `CityView.draw(car_travel=...)` takes meters driven per traffic class (`scene/traffic.TRAFFIC_CLASSES`). A compute pass (`gpu/car_renderer.py`, `city_cars.wgsl`) finds every car's place, keeps those in view and writes them as sprites and pools drawn with `draw_indirect`; the light table then draws without cars. `scene/traffic.get_car_poses` is the numpy reference, compared in `tests/test_car_renderer.py`. None = cars stand where they were placed, as in exports
+- Vibes (View > Vibe > Vaporwave or Cyberpunk, Studio only, one at a time): `CityView.draw/render_image(vibe=config.cyberpunk)` swaps the composite shader for `city_neon.wgsl` (recolor, sky, sun, neon windows); Studio's Export passes it, `render --gpu` never does. On/off is session only; the settings are `[vaporwave]` and `[cyberpunk]` in the look (both a `NeonConfig`, `config/vibe_schema.py`), packed by `gpu/vibes.pack_neon` in the order of the shader's color constants. `gpu/vibes.py` also has `SongPlayer`, which loops the vibe's song: the git-ignored `assets/music/Home - Resonance.mp3`, or `Night Grid.ogg`, written by `tools/write_night_grid.py`. Off uses the original composite, pixel-identical
+- Skyline (GPU only, `[skyline]`, a place key, off by default): `placement/skyline.Skyline` swaps the scene's boxes for real buildings around a point: public I3S city models (`data/scene_layers.py`, catalog `data/skyline_models.json`), then landmarks mapped in OSM `building:part` pieces (`osm_loader.load_building_parts`, `placement/building_parts.py`), then lidar tiers (`data/lidar_loader.py`, `placement/roof_tiers.py`) for bigger buildings no model covers, then the box. A box far taller than the survey found is newer and stays. Only buildings surveyed at `min_height_m` (30 m) or more are swapped, with their podiums; everything is still measured, because OSM heights miss most towers. `Building.mesh` holds the shape; `gpu/mesh_buffers.py` sorts its upright triangles into walls for the window shader. `gpu/skyline_loader.py` follows Studio's orbit pivot in the background; `render --gpu` loads around the camera target. Light placement and the scene cache keep using the boxes. `CityGeometry.building_keys` keeps the window table in step with the drawn buildings
+- Pool decal boxes are the city renderer's main cost. Each is as tall as its reach times the steepest slope within 250 m (`Terrain.get_slopes_around`, `LightTable.nearby_slope`); sizing them all by the steepest slope anywhere took Seattle to 3 fps. The depth test drops their pixels before shading. `evaluate` runs a big table in parallel runs of 40,000 lights
+- `CityRenderer` keeps uploaded lights between frames (`set_lights`); `CityView` re-evaluates and uploads only when the camera, size, reference width or a light setting changes
 - Heat haze (`rendering/heat_haze.py`) is MPS-accelerated via `torch.nn.functional.grid_sample`; it falls back to whatever `torch` device is available if MPS isn't present (see `select_torch_device`)
 - Devmode config edits only persist when explicitly saved via its Save button; the CLI's other commands always read `scene_config.toml` (or `--config`) directly
 - The `ui` and `devmode` subcommands both dispatch to `run_ui`; `main()` passes `config_path=None` when the `--config` file does not exist so the UI opens in a blank/save-as state
@@ -63,7 +75,7 @@ Read the component's notebook entries before changing it. After editing, run `py
 ```text
 scene_config.toml          # Place file: region, camera, bounds, devmode; `look = "looks/night.toml"` supplies the rest
 looks/night.toml           # Shared look: lights, zones, buildings, windows, atmosphere, grade, stars, heat_haze
-scene_config_*.toml        # Other places/variants (NewDevmode_Rochester; SanBernardino_Terrain = scene_config.toml with terrain on and the camera raised to 7,483 ft)
+scene_config_*.toml        # Other places/variants (NewDevmode_Rochester, LosAngeles, Chicago, Seattle: skyline on; SanBernardino_Terrain = scene_config.toml with terrain on and the camera raised to 7,483 ft)
 pyproject.toml             # uv/hatchling build config
 cache/                     # OSM .gpkg caches, flat map PNG/JSON cache, ground tile cache
 output/                    # Rendered images, screenshots, recorded animations
@@ -77,6 +89,7 @@ src/streets_at_night/
     loader.py              # load_config() — TOML → SceneConfig with deep merge
     layers.py              # Place/look layering: `look = "..."` merges DEFAULTS ← look ← place; split_for_save routes saves back
     serde.py               # dataclass_from_dict / dataclass_to_dict reflection walkers (+ range, [windows], migration hooks)
+    vibe_schema.py         # NeonConfig — a vibe's sun, light filter, windows, sky, haze and picture settings
     ui_meta.py             # UiMeta / ui() field metadata (label, tooltip, range, work tag) read by the gpu/ui inspector
     camera_io.py           # save_camera_position — write camera pose back to a TOML config
     paths.py               # resolve_cache_dir and other path helpers
@@ -91,16 +104,22 @@ src/streets_at_night/
     building.py              # Building dataclass — extruded footprint geometry for mass/window rendering
     terrain.py               # Terrain — ground heights on a grid, interpolated on the GPU mesh's triangles
     commercial.py            # Factory functions for commercial zone light sources
-    zones.py                # ResidentialZone, CommercialZone, DarkZone data containers
+    zones.py                # ResidentialZone, CommercialZone, Property, DarkZone data containers
     color_pool.py            # Weighted random color selection from a named palette
     range_param.py           # Numeric parameter with configurable min/max + distribution
   data/
-    osm_loader.py           # load_roads/bridges/land_use/buildings — osmnx download + .gpkg cache
+    osm_loader.py           # load_roads/bridges/service_roads/land_use/buildings/building_parts — osmnx download + .gpkg cache
     bridge_spans.py         # add_bridge_spans — which stretches of each road are bridges, and their layer
-    elevation_loader.py     # load_elevation_grid — Terrarium elevation tiles (AWS Open Data) → ENU height grid, cached
+    elevation_loader.py     # load_elevation_grid — Terrarium elevation tiles (AWS Open Data) → ENU height grid, bad pixels repaired and reported, cached
+    scene_layers.py         # get_places / SceneLayerReader — real 3D buildings from public I3S city models, cached
+    skyline_models.json     # Those models: name, credit, year, address, bounding box; earlier entries win
+    lidar_loader.py         # load_lidar_tile — USGS lidar → heights above ground per web map tile, cached
     road_classifier.py      # classify_roads — OSM highway tag → RoadType
     verify_plot.py          # save_verification_plot — matplotlib dark-theme figure
     zone_builder.py         # build_zones — OSM land use/buildings → residential/commercial/dark zones
+    house_lots.py           # build_roadside_houses — synthetic houses facing the local roads
+    properties.py           # PropertyBuilder — commercial zones split by road and nearest building
+    road_lines.py           # RoadLines — indexed centerlines: corridors, nearest road, clearance checks
   camera/
     camera.py               # Camera class — position/target/FOV, view+projection matrices
     coordinates.py          # CoordinateTransformer — WGS84↔ENU via pyproj, UTM zone from origin
@@ -111,13 +130,19 @@ src/streets_at_night/
     spatial_index.py        # SpatialIndex — uniform grid, 500m cells, O(1) insert/query
     ground_tiles.py         # Tile-based ground color cache for the export ground pass
     scene_cache.py          # Disk cache for built Scene content, keyed on scene-determining inputs
+    car_roads.py            # build_car_roads / add_decks — road pieces joined into whole roads, with bridge heights
+    traffic.py              # Traffic + get_car_poses — cars on lanes, and where each is after driving a while
     bridge_decks.py         # build_bridge_decks — heights of bridges and the roads leading up to them, on a Terrain
   placement/
     scene_builder.py        # build_scene / populate_lights — orchestrates all placers into a Scene
     streetlight_placer.py   # Place streetlights along road segments using fixture profiles
-    car_placer.py            # Place CarLightPair instances along road segments
-    commercial_placer.py     # Signs, storefronts, and parking lot lights in commercial zones
+    car_placer.py            # Place cars on whole roads with Cowan M3 gaps -> lights, CarLightPairs, Traffic
+    commercial_placer.py     # Signs, storefronts, and parking lot lights in commercial zones; wall lights on low commercial buildings
+    parking_placer.py        # Lots per property, and yard/driveway lights on the rest of the ground
     building_builder.py      # Build Building objects from OSM footprints + residential house lots
+    skyline.py               # Skyline — swap boxes for real buildings around a point (models, then lidar)
+    building_parts.py        # build_part_meshes — solids from OSM building parts (landmarks)
+    roof_tiers.py            # build_tiers — measured roof heights → a stack of flat-topped tiers
     geometry_utils.py        # Shared 2D geometry helpers (perpendicular_2d, etc.) for placers
   rendering/
     backend.py               # RenderBackend ABC — draw_line/draw_polygon/get_image/add_linear/etc.
@@ -140,6 +165,7 @@ src/streets_at_night/
     window_hash.py            # numpy port of the WGSL PCG window hash (CPU and GPU draw the same windows)
     atmosphere_pass.py        # render_atmosphere — horizon glow + depth-based airlight veil
     compositor.py             # render_composite — stars, vignette, exposure, tone-map, sRGB encode
+    phase_screen.py            # kolmogorov_screen_fft — tiling turbulence noise, torch-free (heat_haze and the GPU shimmer)
     heat_haze.py               # HeatHaze — multi-layer Kolmogorov phase-screen distortion (torch/MPS)
     animate_service.py         # build_animate_haze / load_animate_base_frame / record_haze[_seamless] — heat-haze animation helpers shared by CLI + Animate tab
   ui/
@@ -171,13 +197,20 @@ src/streets_at_night/
     city_renderer.py           # CityRenderer — terrain (painted ground + roads), surfaces (+procedural windows), pool decals, sprites, window blur, composite
     city_view.py               # CityView — scene on its terrain + LightTable + WindowTable + renderer glue (window and offscreen export)
     light_table.py             # LightTable — every light as arrays + its random draws; vectorized re-evaluation from config; optional reference_width matches sprite light to a frame of another width
+    car_buffers.py             # Traffic -> GPU buffers and the per-frame CarFrame block for city_cars.wgsl
+    car_renderer.py            # CarRenderer — compute pass that drives cars and writes the lights of those in view
+    haze_buffers.py            # Live shimmer: [heat_haze] noise tiles + uniform block for city_haze.wgsl
+    camera_panel.py            # CameraPanel — View > Camera: shows and moves the live orbit camera
+    mesh_buffers.py            # Building meshes → walls (for the window shader) and roofs
+    skyline_loader.py          # SkylineLoader (background, follows the view) and load_skyline (waits, for exports)
+    vibes.py                   # Vibes: packed settings and the looping songs
     window_buffers.py          # WindowTable -> per-building and per-floor storage buffers for city_buildings.wgsl
     studio_spec.py             # Studio settings sections (one menu item each; category > group > title, incl. "All pools" masters), fields, tooltips, work tags
     studio_controls.py         # imgui widgets per control kind; read_values / apply_edit (master semantics)
     studio_app.py              # run_studio — window, menu bar (File/Edit/settings/View/Window), File/Edit shortcuts, panels, status bar, edit routing + undo, background jobs, Save/Save As/Export, Match export brightness
     studio_menus.py            # Studio's menu catalog: spec sections + window inspector panels as PanelEntries
     ui/                        # App-agnostic editor UI: widgets, inspector (dataclass + UiMeta -> rows, revert), registry (PanelEntry: menu path + draw + revert), popouts (menus + panel windows + Revert), history (undo), save_dialog (native Save As), shortcuts (MenuAction: one menu item + its Cmd/Ctrl key chord)
-    shaders/*.wgsl             # tune: common, illumination, geometry, sprites, composite; shared: pool_falloff; city: city_* (terrain, decks, buildings, decals, post)
+    shaders/*.wgsl             # tune: common, illumination, geometry, sprites, composite; shared: pool_falloff; city: city_* (terrain, decks, buildings, decals, haze, post, neon)
   devmode/
     synthetic_scene.py        # Builds the 12-row synthetic ENU test scene (incl. a Houses row of buildings and two parking-lot cluster rows)
     real_scene.py              # Loads a clipped strip of real OSM road data for devmode
@@ -197,6 +230,8 @@ src/streets_at_night/
     label_pass.py              # Render pass that draws row identification labels onto the scene
   utils/
     colors.py                  # Shared color utilities (hex_to_rgb, kelvin_to_rgb, etc.)
+tools/
+  write_night_grid.py          # Synthesizes the Cyberpunk vibe's song
 tests/
   conftest.py                  # Shared fixtures
   test_*.py                    # One test file per source module (see tests/ directory listing)
@@ -210,12 +245,12 @@ main.py:main()
   -> cmd_render(config, quality, ...)
        -> scene_loader.load_scene(config, quality, cache_dir, use_scene_cache)
             |-- compute_scene_cache_key / load_scene_content   # hit: rebuild Scene from cached content, skip the rest
-            |-- load_roads/bridges/land_use/buildings(bbox, cache_dir)  # osmnx download or .gpkg cache
+            |-- load_roads/bridges/service_roads/land_use/buildings(bbox, cache_dir)  # osmnx download or .gpkg cache
             |-- classify_roads(roads_raw)          # highway tag → RoadType column
             |-- add_bridge_spans(roads, bridges)   # bridge stretches of each road + layer
             |-- create_transformer(origin_lat/lon) # pyproj UTM transformer (zone from origin)
             |-- create_camera(pos, target, ...)    # Camera with view/proj matrices
-            `-- build_scene(roads, transformer, camera, config, land_use, buildings)
+            `-- build_scene(roads, transformer, camera, config, land_use, buildings, service_roads)
                  |-- convert_road_geometry()       # WGS84 LineStrings → ENU (N,3) arrays
                  |-- build_zones()                 # land use + buildings → residential/commercial/dark zones
                  |-- _build_buildings_if_configured() # OSM footprints + residential lots → Building list
@@ -280,6 +315,7 @@ cmd_animate_record(args, config, heat_haze_cfg)
 | pygame | >=2.5 | Interactive preview/devmode window + input |
 | pygame-gui | >=0.6 | Devmode control panel widgets |
 | Pillow | >=10.0 | Flat map generation, warp output, export |
+| laspy[lazrs] | >=2.5 | Reading USGS lidar tiles for the skyline |
 | torch | >=2.1 | MPS/CPU-accelerated heat-haze frame warping (`grid_sample`) |
 | imageio[ffmpeg] | >=2.34 | MP4 encoding for `animate --record` |
 | wgpu | >=0.32 | GPU rendering (Metal) for `tune`, `studio`, `render --gpu` |

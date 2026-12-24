@@ -16,11 +16,6 @@ the export itself should have is still to be decided. See the open item in
 
 Found while measuring it (2026-12-22):
 
-- **Occlusion test hides low lamps at coarse pixels.** A sprite is hidden when
-  the one depth sample at its pixel is nearer than the lamp. A big pixel's
-  center can land on the ground in front of a low lamp (car lights,
-  storefronts), so the 1600x900 view loses about 6% of its core light against
-  8K. Not caused by the brightness match, and present with the toggle off.
 - **Glows under 2 px are dropped** in the default live view and in small
   exports (`MIN_GLOW_RADIUS_PX`), so a `--quality low` export has less glow
   light than a `high` one, as well as relatively bigger cores.
@@ -80,8 +75,9 @@ can be fixed with config alone.
 
 ## Other limitations
 
-- Car head/tail facing and the ground disc are baked for the config camera, so
-  far-orbited views in Studio can look off.
+- The ground disc is baked for the config camera, so far-orbited views in Studio
+  can look off.
+- Moving cars don't turn, stop or change lanes; a lane moves as a block.
 - Camera moves re-run the light evaluation (about 40 ms), about 20 fps while
   dragging.
 - Lights in `tune` only illuminate the ground; its walls, cars and people are unlit
@@ -89,3 +85,9 @@ can be fixed with config alone.
 - No heat haze or animation on the GPU path (plan-06 §1).
 - Plan-06 §3 targeted 30+ fps at 1600x900 for Rochester; actual fps hasn't been
   recorded.
+
+## Moving cars size their pool boxes by the steepest slope anywhere
+
+`city_cars.wgsl` has no slope lookup, so each headlight's box is taller than it
+needs on hilly places. Seattle close in, 3200x1800: 33 to 36 ms a frame driving,
+27 ms parked.
