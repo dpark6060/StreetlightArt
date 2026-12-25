@@ -15,15 +15,16 @@ import wgpu
 from ..camera.camera import Camera
 from ..config.weather_schema import PrecipitationConfig, RainConfig, SnowConfig, WeatherConfig
 from ..rendering.color_space import hex_to_linear
-from ..scene.weather_motion import WeatherMotion, get_wind
+from ..scene.weather_motion import WeatherLoop, WeatherMotion, get_fall_way
 from .uniform_block import UniformBlock
 
 # ``Fall`` in shaders/city_fall.wgsl, which says what each member holds.
 FALL_BLOCK = UniformBlock({
-    "center": 1, "place": 1, "velocity": 1, "shape": 1, "unlit": 1, "lit": 1,
+    "center": 1, "place": 1, "moved": 1, "velocity": 1, "shape": 1, "unlit": 1, "lit": 1,
+    "restart": 1, "progress": 1,
 })
 
-# Particles' speeds are whole steps of 1 / this of the average, so after falling
+# Particles' speeds are whole steps of 1 / this of the average, so after moving
 # this many boxes all of them are back where they were (SPEED_STEPS in the shader).
 WRAP_STEPS: int = 64
 
@@ -32,6 +33,11 @@ _AHEAD: float = 0.4
 
 # Flutter repeats after this long; float32 would lose the motion after hours.
 _FLUTTER_WRAP_S: float = 3600.0
+
+# In a looping video a particle fades out and in over this long each, or over this
+# share of a loop too short for that.
+_RESTART_FADE_S: float = 0.4
+_MAX_RESTART_SHARE: float = 0.1
 
 _VERTICES: int = 6
 
@@ -78,8 +84,8 @@ class Precipitation(ABC):
         """Its settings."""
 
     @abstractmethod
-    def get_fallen(self, motion: WeatherMotion) -> float:
-        """How far an average particle has fallen (m)."""
+    def get_way(self, motion: WeatherMotion | WeatherLoop) -> np.ndarray:
+        """(3,) how far an average particle has gone, or goes in one loop of a video (m)."""
 
     def get_shutter_s(self, config: PrecipitationConfig) -> float:
         """How long a particle smears along its way; 0 for one sharp dot."""
@@ -110,22 +116,37 @@ class Precipitation(ABC):
         forward = camera.target - camera.position
         center = camera.position + forward / np.linalg.norm(forward) * _AHEAD * self.box_m
         # Wrapped here in float64: float32 would lose the motion after a while.
-        place = (center - np.array([*motion.air, 0.0])) / self.box_m % 1.0
+        place = center / self.box_m % 1.0
+        moved = self.get_way(motion) % (WRAP_STEPS * self.box_m)
+        velocity = get_fall_way(
+            config, camera.get_right(), 1.0, 1.0 + weather.wind.gusts * motion.gust)
         color = np.array(hex_to_linear(config.color)) * config.brightness
+        flutter_s = motion.seconds % _FLUTTER_WRAP_S
+        restart = progress = (0.0,) * 4
+        if motion.loop is not None:
+            loop = motion.loop
+            # The loop's start is wrapped, not this moment: a wrap within the loop would show.
+            elapsed_s = loop.share * loop.seconds
+            flutter_s = (motion.seconds - elapsed_s) % _FLUTTER_WRAP_S + elapsed_s
+            restart = (*self.get_way(loop), loop.seconds)
+            fade_share = min(_RESTART_FADE_S / loop.seconds, _MAX_RESTART_SHARE)
+            progress = (loop.share, fade_share, 0.0, 0.0)
         return FallDraw(self.name, FALL_BLOCK.pack({
             "center": (*center, self.box_m),
-            "place": (*place, self.get_fallen(motion) % (WRAP_STEPS * self.box_m)),
-            "velocity": (*get_wind(weather.wind, motion.seconds), -config.fall_speed,
-                         self.get_shutter_s(config)),
+            "place": (*place, 0.0),
+            "moved": (*moved, 0.0),
+            "velocity": (*velocity, self.get_shutter_s(config)),
             "shape": (config.size_mm / 1000.0, self.get_flutter_m(config),
-                      motion.seconds % _FLUTTER_WRAP_S, self.speed_spread),
+                      flutter_s, self.speed_spread),
             "unlit": (*color * self.unlit_light, ceiling_m),
             "lit": (*color * config.light_catch * self.light_gain, self.solidity),
+            "restart": restart,
+            "progress": progress,
         }), count)
 
 
 class Rain(Precipitation):
-    """Streaks as long as a drop falls while the shutter is open."""
+    """Streaks as long as a drop goes while the shutter is open."""
 
     name = "rain"
     box_m = 24.0
@@ -139,9 +160,9 @@ class Rain(Precipitation):
         """The rain's settings."""
         return weather.rain
 
-    def get_fallen(self, motion: WeatherMotion) -> float:
-        """How far an average drop has fallen (m)."""
-        return motion.rain_fallen
+    def get_way(self, motion: WeatherMotion | WeatherLoop) -> np.ndarray:
+        """(3,) how far an average drop goes (m)."""
+        return motion.rain
 
     def get_shutter_s(self, config: RainConfig) -> float:
         """How long each drop smears."""
@@ -163,9 +184,9 @@ class Snow(Precipitation):
         """The snow's settings."""
         return weather.snow
 
-    def get_fallen(self, motion: WeatherMotion) -> float:
-        """How far an average flake has fallen (m)."""
-        return motion.snow_fallen
+    def get_way(self, motion: WeatherMotion | WeatherLoop) -> np.ndarray:
+        """(3,) how far an average flake goes (m)."""
+        return motion.snow
 
     def get_flutter_m(self, config: SnowConfig) -> float:
         """How far flakes swing."""

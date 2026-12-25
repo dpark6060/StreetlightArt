@@ -34,6 +34,7 @@ Deep merge applies at every nesting level, so you can override a single sub-key 
 - [`[relief]`](#relief)
 - [`[vibes.<name>]`](#vibesname)
 - [`[stars]`](#stars)
+- [`[moon]`](#moon)
 - [`[heat_haze]`](#heat_haze)
 - [`[devmode]`](#devmode)
 - [Examples](#examples)
@@ -656,8 +657,8 @@ Rain, snow, clouds and lightning, for the GPU renderer (`studio`, `render --gpu`
 | Table or key | What it holds |
 | --- | --- |
 | `is_over_look` | `false` lets a vibe recolor the weather, `true` keeps the weather's own colors |
-| `.wind` | `speed` (m/s), `from_deg` (compass direction it blows from), `gusts` |
-| `.rain` | `enabled`, `amount`, `fall_speed`, `size_mm`, `streak_ms`, `brightness`, `light_catch`, `color`, `visibility_km`, `wetness` |
+| `.wind` | For the clouds: `speed` (m/s), `from_deg` (compass direction it blows from), `gusts` (also vary the lean of rain and snow) |
+| `.rain` | `enabled`, `amount`, `speed` (m/s), `direction` (as seen: 0 down, -180 left, 180 right), `size_mm`, `streak_ms`, `brightness`, `light_catch`, `color`, `visibility_km`, `wetness` |
 | `.snow` | The same without `streak_ms` and `wetness`, plus `flutter_m` and `cover` (how white the ground and roofs are) |
 | `.clouds` | `enabled`, `base_m` (height above the city), `thickness_m`, `coverage`, `darkness`, `color`, `density`, `softness`, `feature_km`, `detail`, `city_glow`, `moonlight`, `moonlight_color`, `fade_km`, `speed_up` |
 | `.lightning` | `enabled`, `per_minute`, `bolt_share`, `radius_km`, `cloud_light`, `city_light`, `color`, `is_smooth`, `thunder` (volume), `still_strike` (which flash a still shows, 0 for none) |
@@ -716,6 +717,24 @@ Optional star field rendered into the sky region of the export. Disabled by defa
 | `brightness_min` / `brightness_max` | float | 0.03 / 0.15 | Brightness range (0–1) |
 | `color_variation` | int | 15 | Per-channel RGB jitter on the white base |
 | `radius` | float | 1.0 | Star sprite radius in pixels |
+| `real_sky` | bool | `false` | GPU renderer only: stars fixed in the sky instead of on the screen, a few bright among many faint, 6 times as bright as the range says. `count` is then about how many a 60° wide view of only sky shows, and `radius` 1 is their normal size |
+
+## `[moon]`
+
+The moon of the normal night look, for the GPU renderer (`studio`, `render --gpu`). In the look file, off by default. The CPU renderer ignores it, and vibes have their own. See [Moon and stars in Studio](commands/studio.md#moon-and-stars).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Draw it |
+| `opacity` | float | 1.0 | Brightness of its lit side and glow, 0 to 4 |
+| `side_deg` | float | 0.0 | Place along the horizon; 0 is where the config camera faces |
+| `height_deg` | float | 10.0 | Height of its center above the horizon |
+| `radius_deg` | float | 1.0 | Radius in the sky. The real moon is 0.25 |
+| `phase` | float | 0.4 | 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter, 1 new |
+| `surface` | float | 0.6 | How dark its seas are; 0 is a plain disc |
+| `tint` | hex | `#FFF6E4` | Color of its lit side |
+| `glow` | float | 0.2 | Strength of the glow around it |
+| `glow_color` | hex | `#8FA6D8` | Color of that glow |
 
 ## `[heat_haze]`
 

@@ -1,5 +1,11 @@
 # Studio and Tune Log
 
+## 2026-12-25
+
+* **Update** (uncommitted): Scene > Moon, Scene > Grade and sky > Real sky, and Speed and Direction for rain and snow ([decisions](../gpu-renderer/decisions.md)). Tests: `test_studio_menus.py`, `test_look_settings.py`.
+* **Update** (uncommitted): Export Video has a Lossless format: FFV1 in an `.mkv`, every pixel as rendered ([decisions](decisions.md)). Tests: `test_video_gpu.py`, `test_video_panel.py`, `test_studio_app.py`.
+* **Creation** (uncommitted): File > Export Video (Cmd+Shift+E): an MP4 of the view that loops with the waves, with fades for cars and clouds ([decisions](decisions.md)). `city_fall.wgsl` can restart particles; stills with rain, snow and clouds are pixel-identical to before. Tests: `test_video_loop.py`, `test_video_gpu.py`, `test_video_panel.py`, `test_studio_app.py`, `test_storm.py`, `test_weather_motion.py`.
+
 ## 2026-12-24
 
 * **Update** (uncommitted): View > While moving > Sharpness, 1 by default, session only: sharpens the enlarged picture ([decisions](../gpu-renderer/decisions.md)). Tests: `test_live_picture.py`, `test_studio_app.py`.

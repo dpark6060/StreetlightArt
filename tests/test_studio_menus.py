@@ -43,14 +43,14 @@ def _get_unannotated_paths(obj: object, path: str) -> list[str]:
 
 
 def test_get_studio_entries_one_panel_per_section_plus_inspector_panels(default_scene_config):
-    """Every section, terrain, water, five for weather, the skyline, outlines, and every window panel."""
+    """Every section, the moon, terrain, water, five for weather, the skyline, outlines, and every window panel."""
     # Act
     entries = get_studio_entries(default_scene_config)
 
     # Assert
     section_count = len(build_sections(default_scene_config))
     window_count = 1 + len(default_scene_config.windows.styles)
-    assert len(entries) == section_count + 9 + window_count
+    assert len(entries) == section_count + 10 + window_count
     assert len({e.path for e in entries}) == len(entries)
 
 

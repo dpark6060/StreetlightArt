@@ -6,6 +6,36 @@ tags: [gpu, rendering, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## Rain and snow go where a slider points (2026-12-25, uncommitted)
+
+The user asked for a speed and a direction slider each: 0 straight down, -180 all
+left, 180 all right.
+
+- **Direction replaces the wind's lean**, or 0 would not be straight down. The wind
+  keeps the clouds and ripples, and its gusts still vary the lean.
+- **180 is level**, so the slider's number is twice the angle from straight down.
+- **Left and right are the viewer's**, and turn with the view. The distance moved is
+  added up in the world, so turning the view doesn't throw the drops about.
+- **`speed` is along the way**, not downward, and was `fall_speed`. No config in the
+  repo had one, so there is no migration.
+- Each particle's own speed scales its whole way, so all go in one direction.
+
+## The normal night has a moon and a real sky (2026-12-25, uncommitted)
+
+The user asked for the vibes' moon and stars in the normal look.
+
+- **The moon only adds light.** The vibes' moon is mixed into a painted sky; this one
+  goes into the scene's light before the tone map. Its face is `city_moon_face.wgsl`,
+  shared with the vibes. `city_moonless.wgsl` stands in while it is off, so off is
+  pixel-identical to before.
+- **Settings of its own** (`[moon]`), so a vibe's moon stays as the user set it.
+- **Its sky is dithered**, or the wide faint glow shows bands.
+- **Real sky is a switch, not a replacement**: the old stars stay for saved looks, for
+  the vibes and for the CPU renderer. Stars are directions drawn as soft dots, and get
+  rarer with brightness as in the real sky.
+- **Stars behind the moon's disc are left out**, or they would shine through its dark side.
+- Left out: moonlight on the land, and real star places or phases by date.
+
 ## Movement gets a lighter picture, stills never do (2026-12-24, uncommitted)
 
 The user saw 18 fps in Seattle and asked for "cheaty strategies", as toggles, with

@@ -2,7 +2,7 @@
 
 `streets-at-night studio` loads the city scene (from the scene cache when
 possible) and renders it starting from the config camera. All settings live in
-a menu bar: File (Save, Save As, Export), Edit (Undo), one menu per settings
+a menu bar: File (Save, Save As, Export, Export Video), Edit (Undo), one menu per settings
 category whose items open settings panels (``gpu.studio_menus``, drawn by
 ``gpu.ui``), View, and Window. File and Edit items have keyboard shortcuts
 (``gpu.ui.shortcuts``). Panels float, several can be open, and they dock
@@ -58,6 +58,9 @@ from .ui.registry import PanelEntry
 from .ui.save_dialog import SaveConfigDialog
 from .ui.shortcuts import MenuAction, Shortcut, draw_action_menu, get_shortcut_actions
 from .ui.widgets import draw_progress
+from .video_loop import CityMoment, VideoLoop, get_duration, get_wave_period
+from .video_panel import VideoPanel, VideoScene, draw_recording
+from .video_recorder import VideoRecorder
 from .water_frame import MirrorKind
 
 _WINDOW_SIZE: t.Tuple[int, int] = (1600, 900)
@@ -65,6 +68,7 @@ _WINDOW_SIZE: t.Tuple[int, int] = (1600, 900)
 _SAVE_KEYS = Shortcut(imgui.Key.s)
 _SAVE_AS_KEYS = Shortcut(imgui.Key.s, shift=True)
 _EXPORT_KEYS = Shortcut(imgui.Key.e)
+_VIDEO_KEYS = Shortcut(imgui.Key.e, shift=True)
 _UNDO_KEYS = Shortcut(imgui.Key.z)
 
 # Changes Edit > Undo can take back.
@@ -249,6 +253,8 @@ class StudioApp:
         self._popouts = PopoutManager()
         self._history = EditHistory(config, _UNDO_LIMIT)
         self._save_dialog = SaveConfigDialog()
+        self._video_panel = VideoPanel()
+        self._recorder: t.Optional[VideoRecorder] = None  # the video being written
         self._pending: t.Dict[str, float] = {}       # work kind -> time of last edit
         self._job: t.Optional[_Job] = None
         self._status = "Ready"
@@ -292,6 +298,8 @@ class StudioApp:
         try:
             loop.run()
         finally:
+            if self._recorder is not None:
+                self._recorder.cancel()
             self._song.stop()
             self._weather.stop()
 
@@ -307,11 +315,15 @@ class StudioApp:
         width, height = self._canvas.get_physical_size()
         if width == 0 or height == 0:
             return
-        self._follow_skyline()
-        self._poll_jobs()
-        self._poll_save_dialog()
+        if self._recorder is not None:
+            # Nothing may change the city under a video: the last picture stays up.
+            self._write_video_frame(self._recorder)
+        else:
+            self._follow_skyline()
+            self._poll_jobs()
+            self._poll_save_dialog()
+            self._draw_city((width, height))
         target = self._context.get_current_texture().create_view()
-        self._draw_city((width, height))
         self._picture.show(target)
         self._imgui.render()
         self._frame_times = [*self._frame_times[-29:], time.perf_counter()]
@@ -420,7 +432,15 @@ class StudioApp:
     # ------------------------------------------------------------------
 
     def _draw_ui(self) -> None:
-        """Menu bar, open settings panels, status bar; records and routes every edit."""
+        """Menu bar, open settings panels, status bar; records and routes every edit.
+
+        While a video is written there is only its progress, so nothing can be edited.
+        """
+        if self._recorder is not None:
+            recorder = self._recorder
+            if draw_recording(recorder.done, recorder.total, recorder.path.name):
+                self._stop_video("Video cancelled")
+            return
         entries = get_studio_entries(self._config, vibe_on=self._vibe is not None)
         view_panels = [self._camera_panel.entry, *self._get_vibe_entries()]
         file_actions, edit_actions = self._file_actions(), self._edit_actions()
@@ -440,6 +460,11 @@ class StudioApp:
             action.run()
         self._draw_status_bar()
         self._route(edits)
+        # Last: work this frame's edits asked for keeps a video from starting.
+        if self._video_panel.is_open and self._video_panel.draw(
+            self._get_video_scene(), self._config.quality_presets
+        ):
+            self._start_video()
 
     def _file_actions(self) -> t.List[MenuAction]:
         """The File menu's items as they stand this frame."""
@@ -454,6 +479,7 @@ class StudioApp:
                 enabled=not self._save_dialog.is_open,
             ),
             MenuAction(f"Export ({self._quality})", _EXPORT_KEYS, self._export),
+            MenuAction("Export Video...", _VIDEO_KEYS, self._open_video_panel),
         ]
 
     def _edit_actions(self) -> t.List[MenuAction]:
@@ -704,18 +730,94 @@ class StudioApp:
         image = self._view.render_image(
             self._camera(*size), size, vibe=self._get_vibe_config(), motion=self._weather.motion,
             water_time=self._water_time, patch_m=self._patch_m)
-        region = self._config.region_name or "city"
-        out = Path("output") / f"{region}_studio_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        out = self._get_output_path("studio", "png")
         out.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(image).save(out)
         self._status = f"Exported {out}"
+
+    def _get_output_path(self, kind: str, extension: str) -> Path:
+        """Where an export made now goes."""
+        region = self._config.region_name or "city"
+        return Path("output") / f"{region}_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.{extension}"
+
+    # ------------------------------------------------------------------
+    # Video
+    # ------------------------------------------------------------------
+
+    def _open_video_panel(self) -> None:
+        """Show the video's options, with cars and clouds moving if they do in the view."""
+        self._video_panel.open(self._car_travel is not None, self._weather_moves)
+
+    def _get_video_scene(self) -> VideoScene:
+        """What the scene has for a video, and what keeps one from starting."""
+        water, has_water = self._config.water, self._view.has_water
+        is_busy = self._job is not None or self._pending or self._skyline.progress is not None
+        return VideoScene(
+            wave_period_s=get_wave_period(water) if has_water else None,
+            has_cars=self._view.has_cars,
+            has_clouds=self._config.weather.clouds.enabled,
+            has_patches=has_water and water.patches > 0.0 and water.patch_speed > 0.0,
+            problem="The city is still being built" if is_busy else "",
+        )
+
+    def _start_video(self) -> None:
+        """Start writing a video of the view as it is now."""
+        settings, scene = self._video_panel.settings, self._get_video_scene()
+        preset = self._config.quality_presets[settings.preset]
+        size = preset.width, preset.height
+        start = CityMoment(
+            self._water_time, self._patch_m, self._view.get_still_weather(self._weather.motion),
+            self._car_travel, 0.0 if self._shimmer else None)
+        camera = self._camera(*size)
+        video = VideoLoop(
+            self._config, settings, start, get_duration(settings, scene.wave_period_s),
+            self._scene.camera.target[:2], camera.get_right(), self._view.has_water)
+        try:
+            self._recorder = VideoRecorder(
+                self._view, video, camera, size, self._get_vibe_config(),
+                self._get_output_path("loop", "mkv" if settings.is_lossless else "mp4"),
+                settings.fps, settings.is_lossless)
+        except Exception as error:  # noqa: BLE001 - shown in the status bar
+            self._status = f"Video failed: {error}"
+            return
+        self._weather.stop()
+        self._dragging = False
+
+    def _write_video_frame(self, recorder: VideoRecorder) -> None:
+        """Write the next frame, and go back to the live view after the last."""
+        try:
+            recorder.write_frame()
+        except Exception as error:  # noqa: BLE001 - shown in the status bar
+            self._stop_video(f"Video failed: {error}")
+            return
+        if recorder.is_finished:
+            self._recorder = None
+            self._resume_view(f"Exported {recorder.path}")
+
+    def _stop_video(self, status: str) -> None:
+        """Give up the video being written."""
+        recorder, self._recorder = self._recorder, None
+        try:
+            recorder.cancel()
+        except Exception as error:  # noqa: BLE001 - shown in the status bar
+            status += f" ({error})"
+        self._resume_view(status)
+
+    def _resume_view(self, status: str) -> None:
+        """Let the live view go on from where it was before a video."""
+        self._last_water_time = time.perf_counter()
+        self._video_panel.is_open = False
+        self._revision += 1
+        self._status = status
 
     # ------------------------------------------------------------------
     # Input (imgui handlers run first and stop events it wants)
     # ------------------------------------------------------------------
 
     def _on_pointer(self, event: dict) -> None:
-        """Orbit on drag, pan on shift + drag."""
+        """Orbit on drag, pan on shift + drag; the camera rests while a video is written."""
+        if self._recorder is not None:
+            return
         xy = (event["x"], event["y"])
         if event["event_type"] == "pointer_down" and event["button"] == 1:
             self._dragging = True
@@ -730,7 +832,9 @@ class StudioApp:
         self._last_pointer = xy
 
     def _on_wheel(self, event: dict) -> None:
-        """Zoom toward the pivot on scroll up."""
+        """Zoom toward the pivot on scroll up, unless a video is being written."""
+        if self._recorder is not None:
+            return
         self._orbit.zoom(-event["dy"] / 100.0)
 
 

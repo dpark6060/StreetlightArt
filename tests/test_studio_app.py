@@ -26,7 +26,7 @@ from streets_at_night.gpu.ui.popouts import PopoutManager
 from streets_at_night.gpu.water_frame import MirrorKind
 from streets_at_night.models.terrain import Terrain
 from streets_at_night.scene.traffic import get_speeds
-from streets_at_night.scene.weather_motion import WeatherMotion
+from streets_at_night.scene.weather_motion import WeatherMoment, WeatherMotion
 from streets_at_night.scene_loader import Ground
 
 _MODULE = "streets_at_night.gpu.studio_app"
@@ -236,6 +236,7 @@ def test_draw_ui_menus_show_shortcut_beside_each_file_and_edit_item(app):
             ("Save to scene.toml", "Cmd+S", True),
             ("Save As...", "Cmd+Shift+S", True),
             ("Export (low)", "Cmd+E", True),
+            ("Export Video...", "Cmd+Shift+E", True),
         ],
         "Edit": [("Undo", "Cmd+Z", False)],
     }
@@ -325,6 +326,140 @@ def test_draw_ui_cmd_e_exports_current_view_at_quality_preset_size(
         water_time=0.0, patch_m=0.0,
     )
     assert len(list((tmp_path / "output").glob("*_studio_*.png"))) == 1
+
+
+@pytest.fixture
+def mock_recorder(mock_view):
+    """The video writer, with a video of two frames; the scene has cars and no water."""
+    mock_view.has_cars, mock_view.has_water = True, False
+    mock_view.get_still_weather.side_effect = WeatherMoment
+    with mock.patch(f"{_MODULE}.VideoRecorder", autospec=True) as mock_class:
+        recorder = mock_class.return_value
+        recorder.done, recorder.total, recorder.is_finished = 0, 2, False
+        recorder.path = Path("output/city_loop.mp4")
+        yield mock_class
+
+
+def _start_video(app: StudioApp) -> None:
+    """Open the Export Video window and click Export in it."""
+    app._open_video_panel()
+    with mock.patch.object(app._video_panel, "draw", autospec=True, return_value=True):
+        _run_frame(app)
+
+
+def test_draw_ui_cmd_shift_e_opens_the_video_window_and_not_an_export(
+    app, press_command_key, mock_view
+):
+    # Arrange
+    mock_view.has_water = mock_view.has_cars = False
+    _run_frame(app)
+    press_command_key(imgui.Key.e, shift=True)
+
+    # Act
+    _run_frame(app)
+
+    # Assert
+    assert app._video_panel.is_open
+    mock_view.render_image.assert_not_called()
+
+
+def test_video_takes_the_view_and_the_picked_size(app, mock_recorder, default_scene_config):
+    # Arrange
+    app._video_panel.settings.preset, app._video_panel.settings.fps = "low", 60
+    preset = default_scene_config.quality_presets["low"]
+
+    # Act
+    _start_video(app)
+
+    # Assert
+    _, loop, camera, size, vibe, path, fps, is_lossless = mock_recorder.call_args.args
+    assert loop.frame_count == app._video_panel.settings.seconds * 60
+    assert size == (preset.width, preset.height)
+    assert camera.aspect_ratio == preset.width / preset.height
+    assert (vibe, fps, is_lossless) == (None, 60, False)
+    assert "_loop_" in path.name and path.suffix == ".mp4"
+
+
+def test_video_picked_lossless_goes_to_an_mkv(app, mock_recorder):
+    # Arrange
+    app._video_panel.settings.is_lossless = True
+
+    # Act
+    _start_video(app)
+
+    # Assert
+    *_, path, _, is_lossless = mock_recorder.call_args.args
+    assert is_lossless and path.suffix == ".mkv"
+
+
+def test_writing_a_video_draws_only_it_and_locks_the_menus_and_camera(
+    app, mock_recorder, mock_view, press_command_key, mock_write_config
+):
+    # Arrange
+    _start_video(app)
+    mock_view.draw.reset_mock()
+    before = app._orbit.eye_position().copy()
+    press_command_key(imgui.Key.s)
+
+    # Act
+    app._draw_frame()
+    _run_frame(app)
+    app._on_wheel({"dy": 100.0})
+    for kind, x in (("pointer_down", 0), ("pointer_move", 50)):
+        app._on_pointer({"event_type": kind, "button": 1, "x": x, "y": 0, "modifiers": []})
+
+    # Assert
+    mock_recorder.return_value.write_frame.assert_called_once_with()
+    mock_view.draw.assert_not_called()
+    mock_write_config.assert_not_called()
+    np.testing.assert_array_equal(app._orbit.eye_position(), before)
+
+
+def test_finished_video_goes_back_to_the_live_view(app, mock_recorder, mock_view):
+    # Arrange
+    _start_video(app)
+    mock_recorder.return_value.is_finished = True
+
+    # Act
+    app._draw_frame()
+    mock_view.draw.reset_mock()
+    app._draw_frame()
+
+    # Assert
+    assert app._status == "Exported output/city_loop.mp4"
+    mock_view.draw.assert_called_once()
+    mock_recorder.return_value.cancel.assert_not_called()
+
+
+def test_failed_or_cancelled_video_is_thrown_away(app, mock_recorder):
+    # Arrange
+    recorder = mock_recorder.return_value
+    recorder.write_frame.side_effect = OSError("disk full")
+    _start_video(app)
+
+    # Act
+    app._draw_frame()
+    failed = app._status
+    _start_video(app)
+    with mock.patch(f"{_MODULE}.draw_recording", autospec=True, return_value=True):
+        _run_frame(app)
+
+    # Assert
+    assert failed == "Video failed: disk full"
+    assert app._status == "Video cancelled"
+    assert recorder.cancel.call_count == 2 and app._recorder is None
+
+
+def test_video_waits_for_the_city_to_be_built(app, mock_view):
+    # Arrange
+    mock_view.has_water = mock_view.has_cars = False
+    before = app._get_video_scene().problem
+
+    # Act
+    app._route([GEOMETRY])
+
+    # Assert
+    assert before == "" and app._get_video_scene().problem
 
 
 def test_draw_ui_cmd_z_undoes_last_change_and_redoes_its_work(

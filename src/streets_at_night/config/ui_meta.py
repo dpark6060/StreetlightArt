@@ -83,14 +83,18 @@ def ui(
     }
 
 
-def color_field(label: str, tooltip: str, default: str = MISSING) -> t.Any:
+def color_field(
+    label: str, tooltip: str, default: str = MISSING, vibe_note: str = ""
+) -> t.Any:
     """A dataclass field holding an sRGB hex color, with a picker."""
-    return field(default=default, metadata=ui(label, tooltip, control="color"))
+    return field(
+        default=default, metadata=ui(label, tooltip, control="color", vibe_note=vibe_note))
 
 
 def slider_field(  # noqa: PLR0913 - one slider's range and text
     default: float, label: str, tooltip: str, lo: float, hi: float, unit: str = "",
-    fmt: str = "%.2f", work: str = RENDER,
+    fmt: str = "%.2f", work: str = RENDER, vibe_note: str = "",
 ) -> t.Any:
     """A dataclass field holding a number, with a slider."""
-    return field(default=default, metadata=ui(label, tooltip, lo, hi, unit=unit, fmt=fmt, work=work))
+    return field(default=default, metadata=ui(
+        label, tooltip, lo, hi, unit=unit, fmt=fmt, work=work, vibe_note=vibe_note))

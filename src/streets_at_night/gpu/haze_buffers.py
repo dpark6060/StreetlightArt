@@ -6,6 +6,7 @@ its wind slides over the frame. Layout of the uniform block must match ``Haze``
 in shaders/city_haze.wgsl.
 """
 
+import dataclasses
 import struct
 import typing as t
 
@@ -62,6 +63,26 @@ def _build_unit_screen(layer: HeatHazeLayerConfig, seed: int) -> np.ndarray:
     """One tiling noise screen with a standard deviation of 1."""
     screen = kolmogorov_screen_fft(HAZE_TILE_PX, HAZE_TILE_PX, layer.pixel_scale_m, layer.L0, seed)
     return screen / screen.std()
+
+
+def fit_haze_to_loop(haze: HeatHazeConfig, loop_s: float) -> HeatHazeConfig:
+    """The shimmer with winds that bring every noise tile back after a loop.
+
+    Args:
+        haze (HeatHazeConfig): Heat haze settings.
+        loop_s (float): How long the loop takes.
+
+    Returns:
+        HeatHazeConfig: A copy whose layers slide the nearest whole number of tiles.
+    """
+    tiles_per_wind = haze.speed * loop_s / HAZE_TILE_PX
+    if tiles_per_wind == 0.0:
+        return haze
+    return dataclasses.replace(haze, layers=[
+        dataclasses.replace(
+            layer, wind_x_pxs=round(layer.wind_x_pxs * tiles_per_wind) / tiles_per_wind,
+            wind_y_pxs=round(layer.wind_y_pxs * tiles_per_wind) / tiles_per_wind)
+        for layer in haze.layers])
 
 
 def pack_haze(haze: HeatHazeConfig, width: int, time_s: float) -> bytes:

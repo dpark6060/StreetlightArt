@@ -28,6 +28,7 @@ as the reference and fallback ([CPU renderer](../cpu-renderer/overview.md)).
 | Frame uniforms | `gpu/city_frame.py` | Camera, atmosphere, knee, glow, grade, window globals (extinction, max distance, glow); star positions identical to the CPU |
 | Shimmer | `gpu/haze_buffers.py`, `city_haze.wgsl` | `[heat_haze]` noise tiles and uniforms; shifts each light sprite while `CityView.draw` gets a `shimmer_time` |
 | Composite | `city_composite.wgsl`, `city_plain.wgsl` | The last step, written once; a look plugs in before the sum and after the tone map ([decisions](decisions.md)) |
+| Night sky | `gpu/night_sky.py`, `city_night_moon.wgsl`, `city_moon_face.wgsl`, `city_sky_stars.wgsl` | The normal look's moon (`[moon]`) and its stars fixed in the sky (`[stars] real_sky`) ([decisions](decisions.md)); neither runs in a vibe |
 | Relief | `config/relief_schema.py`, `city_composite.wgsl` | Building outlines and side shading, in every look |
 | Uniform blocks | `gpu/uniform_block.py` | Pack and read a shader's uniform struct by member name |
 | Vibes | `gpu/vibe_uniforms.py`, `city_neon.wgsl` | The composite's other look: brightness and warmth pick a neon color, plus sky, sun or moon, and haze, all from `[vibes.<name>]`; runs while `vibe` is given |

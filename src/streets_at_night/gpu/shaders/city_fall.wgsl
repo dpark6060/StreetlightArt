@@ -1,19 +1,25 @@
 // Rain and snow: particles in a box around the camera. Needs city_common.wgsl.
 //
 // Nothing is simulated. A particle's place is worked out from its number and how
-// far the air has blown and the rain has fallen, wrapped into the box, so it stands
-// still in the world while the camera moves through it. Each one is hidden by
-// whatever is nearer. Uniforms are packed by gpu/precipitation.py.
+// far the rain or snow has moved, wrapped into the box, so it stands still in the
+// world while the camera moves through it. Each one is hidden by
+// whatever is nearer. In a looping video each one goes back by what it moved in a
+// loop, once per loop, while it is faded out. Uniforms are packed by
+// gpu/precipitation.py.
 
 // Members must match gpu/precipitation.FALL_BLOCK (tests/test_uniform_block.py checks).
 struct Fall {
     center: vec4<f32>,    // xyz = middle of the box (m), w = its side (m)
-    place: vec4<f32>,     // xyz = where the middle is in the wrapped air, 0 to 1,
-                          // w = how far an average particle has fallen (m)
+    place: vec4<f32>,     // xyz = where the middle is in the wrapped world, 0 to 1
+    moved: vec4<f32>,     // xyz = how far an average particle has gone (m)
     velocity: vec4<f32>,  // xyz = of an average particle (m/s), w = shutter time (s)
     shape: vec4<f32>,     // x = width (m), y = flutter (m), z = seconds, w = spread of speeds
     unlit: vec4<f32>,     // rgb = linear light without the city's, w = height they start from (m)
     lit: vec4<f32>,       // rgb = tint of the city's light, w = how solid they are
+    restart: vec4<f32>,   // xyz = how far an average particle goes in one loop (m),
+                          // w = the loop's seconds; all 0 without a loop
+    progress: vec4<f32>,  // x = share of the loop that has passed, y = share of it that
+                          // a particle takes to fade out, and again to fade in
 };
 
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -23,7 +29,7 @@ struct Fall {
 @group(1) @binding(3) var windows_tex: texture_2d<f32>;
 @group(1) @binding(4) var clouds_tex: texture_2d<f32>;
 
-// Speeds are steps of this, so fallen distances can wrap without a jump
+// Speeds are steps of this, so moved distances can wrap without a jump
 // (WRAP_STEPS in gpu/precipitation.py).
 const SPEED_STEPS: f32 = 64.0;
 const LIGHT_TAPS: i32 = 8;
@@ -67,9 +73,20 @@ fn speed_ratio(draw: f32) -> f32 {
     return round((1.0 + fall.shape.w * (2.0 * draw - 1.0)) * SPEED_STEPS) / SPEED_STEPS;
 }
 
-fn particle_place(random: vec4<f32>, ratio: f32) -> vec3<f32> {
-    let fallen = vec3<f32>(0.0, 0.0, ratio * fall.place.w / fall.center.w);
-    return fall.center.xyz + (fract(random.xyz - fallen - fall.place.xyz + 0.5) - 0.5) * fall.center.w;
+// x = 1 once a particle has gone back in this loop, else 0; y = how much of it shows.
+fn get_restart(index: u32) -> vec2<f32> {
+    if (fall.restart.w == 0.0) {
+        return vec2<f32>(0.0, 1.0);
+    }
+    let turn = fall.progress.x +f32(hash(index ^ 0x9e3779b9u) >> 8u) / 16777216.0;
+    let from_restart = min(fract(turn), 1.0 - fract(turn));
+    return vec2<f32>(floor(turn), smoothstep(0.0, fall.progress.y,from_restart));
+}
+
+fn particle_place(random: vec4<f32>, ratio: f32, restarts: f32) -> vec3<f32> {
+    let moved = ratio * (fall.moved.xyz - restarts * fall.restart.xyz) / fall.center.w;
+    return fall.center.xyz
+        + (fract(random.xyz + moved - fall.place.xyz + 0.5) - 0.5) * fall.center.w;
 }
 
 // Gone at the box's edges, right at the lens, and above the clouds they fall from.
@@ -113,11 +130,12 @@ fn particle_light(pixel: vec2<f32>, turn: f32, solidity: f32) -> vec4<f32> {
 fn vs_rain(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) index: u32) -> FallOut {
     let random = draws(index);
     let ratio = speed_ratio(random.w);
-    let head = particle_place(random, ratio);
-    let shown = visibility(head);
-    let velocity = vec3<f32>(fall.velocity.xy, fall.velocity.z * ratio);
+    let restart = get_restart(index);
+    let head = particle_place(random, ratio, restart.x);
+    let shown = visibility(head) * restart.y;
+    let smear = ratio * fall.velocity.xyz * fall.velocity.w;
     let head_clip = frame.view_proj * vec4<f32>(head, 1.0);
-    let tail_clip = frame.view_proj * vec4<f32>(head - velocity * fall.velocity.w, 1.0);
+    let tail_clip = frame.view_proj * vec4<f32>(head - smear, 1.0);
     if (shown <= 0.0 || head_clip.w < 0.3 || tail_clip.w < 0.3) {
         return hidden();
     }
@@ -143,11 +161,13 @@ fn vs_rain(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) in
 @vertex
 fn vs_snow(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) index: u32) -> FallOut {
     let random = draws(index);
-    let place = particle_place(random, speed_ratio(random.w));
+    let restart = get_restart(index);
+    let place = particle_place(random, speed_ratio(random.w), restart.x);
     // Each flake swings at its own pace, 1.5 to 4 seconds a swing.
-    let swing = fall.shape.z * mix(1.6, 4.2, random.w) + 6.2831853 * random.xy;
+    let swung_s = fall.shape.z - restart.x * fall.restart.w;
+    let swing = swung_s * mix(1.6, 4.2, random.w) + 6.2831853 * random.xy;
     let world = place + fall.shape.y * vec3<f32>(sin(swing.x), cos(swing.y), 0.0);
-    let shown = visibility(place);
+    let shown = visibility(place) * restart.y;
     let clip = frame.view_proj * vec4<f32>(world, 1.0);
     if (shown <= 0.0 || clip.w < 0.3) {
         return hidden();

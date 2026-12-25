@@ -1,7 +1,7 @@
 """Studio's settings menus: every panel, where it sits, and how it draws.
 
 Hand-written sections (``studio_spec``) become one menu item each, nested as
-``category > group > title`` (e.g. Streetlights > Highway > Pool 0). Terrain,
+``category > group > title`` (e.g. Streetlights > Highway > Pool 0). Moon, terrain,
 weather, skyline and window settings are inspector panels: ``Ground > Terrain``, ``Weather``,
 ``Buildings > Skyline`` and ``Outlines and shading``, and under ``Buildings > Windows`` one per style in the
 config. Rebuilt every frame from the working config, so panels always edit
@@ -12,6 +12,7 @@ import functools
 
 from imgui_bundle import imgui
 
+from ..config.moon_schema import NightMoonConfig
 from ..config.relief_schema import ReliefConfig
 from ..config.schema import (
     SceneConfig,
@@ -35,6 +36,7 @@ from .ui.registry import PanelEntry, entries_for_dict, inspector_entry
 BUILDINGS_MENU: tuple[str, ...] = ("Buildings",)
 WINDOWS_MENU: tuple[str, ...] = ("Buildings", "Windows")
 GROUND_MENU: tuple[str, ...] = ("Ground",)
+SCENE_MENU: tuple[str, ...] = ("Scene",)
 WEATHER_MENU: tuple[str, ...] = ("Weather",)
 
 
@@ -51,6 +53,7 @@ def get_studio_entries(config: SceneConfig, vibe_on: bool = False) -> list[Panel
     """
     entries = [
         *[_get_section_entry(section, vibe_on) for section in build_sections(config)],
+        inspector_entry(SCENE_MENU, "Moon", _get_moon, vibe_on),
         inspector_entry(GROUND_MENU, "Terrain", _get_terrain, vibe_on),
         inspector_entry(GROUND_MENU, "Water", _get_water, vibe_on),
         inspector_entry(WEATHER_MENU, "All weather", _get_weather, vibe_on),
@@ -106,6 +109,11 @@ def _revert_section(section: Section, config: SceneConfig, saved: SceneConfig) -
         if (candidate.category, candidate.group, candidate.title) == key:
             return revert_section(section, candidate)
     raise ValueError(f"No section {key} in the saved config")
+
+
+def _get_moon(config: SceneConfig) -> NightMoonConfig:
+    """The moon outside the vibes."""
+    return config.moon
 
 
 def _get_terrain(config: SceneConfig) -> TerrainConfig:

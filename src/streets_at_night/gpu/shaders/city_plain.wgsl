@@ -1,5 +1,6 @@
-// The normal night look: horizon glow, lit air, and light on building edges and
-// sides, all added to the scene's light. Plugs into city_composite.wgsl.
+// The normal night look: horizon glow, lit air, the moon, and light on building edges
+// and sides, all added to the scene's light. Plugs into city_composite.wgsl. Needs
+// city_night_moon.wgsl, or city_moonless.wgsl.
 
 // Light on a wall that faces it, at full side shading.
 const SIDE_LIGHT: f32 = 0.15;
@@ -39,18 +40,27 @@ fn relief_light(surface: Surface) -> vec3<f32> {
 }
 
 fn look_light(surface: Surface, light: vec3<f32>) -> vec3<f32> {
-    let added = light
+    var added = light
         + horizon_glow(surface.pixel)
         + airlight(surface)
         + relief_light(surface);
+    if (HAS_MOON && surface.depth <= SKY_DEPTH) {
+        let dir = normalize(world_from_depth(surface.pixel, SKY_DEPTH) - frame.camera.xyz);
+        added += moon_sky(dir, 1.0 / frame.camera.w);  // one pixel, in radians
+    }
     return added * vignette(surface.pixel);
 }
 
 fn look_color(surface: Surface, mapped: vec3<f32>) -> vec3<f32> {
+    if (HAS_MOON && surface.depth <= SKY_DEPTH) {
+        // Its glow fades slowly across the whole sky.
+        let color = linear_to_srgb(mapped) + dither(surface.pixel);
+        return srgb_to_linear(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
     return mapped;
 }
 
-// The horizon's glow and the lit air of the sky above.
+// The horizon's glow, the lit air of the sky above, and the moon in it.
 fn look_sky(dir: vec3<f32>, blur: f32) -> vec3<f32> {
     let elevation = clamp(dir.z, 0.0, 1.0);
     let rise = elevation / max(length(dir.xy), 1e-3) * frame.camera.w;  // over the horizon (px)
@@ -58,6 +68,9 @@ fn look_sky(dir: vec3<f32>, blur: f32) -> vec3<f32> {
     var light = frame.horizon_color.rgb * frame.atmos.w * glow * glow;
     if (frame.atmos.y >= 0.5) {
         light += frame.haze.rgb * frame.haze.w * (1.0 - elevation) * (1.0 - elevation);
+    }
+    if (HAS_MOON) {
+        light += moon_sky(dir, max(blur, 1.0 / frame.camera.w));
     }
     return tonemap(light * frame.grade.x);
 }

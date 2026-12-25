@@ -1,7 +1,7 @@
 // The last step of every frame, the same for every look: add up the light, expose
 // it, tone map it, encode it. Needs city_common.wgsl and pool_falloff.wgsl
-// (soft_knee), and three files after it: a look, city_plain.wgsl or city_neon.wgsl;
-// the weather, city_clear.wgsl or city_weather.wgsl; and the water, city_dry.wgsl or
+// (soft_knee), and three things after it: a look, city_plain.wgsl or city_neon.wgsl,
+// behind the moon files it needs; the weather, city_clear.wgsl or city_weather.wgsl; and the water, city_dry.wgsl or
 // city_water.wgsl.
 //
 // A look file defines the five places a look plugs in:
@@ -129,6 +129,11 @@ fn linear_to_srgb(linear: vec3<f32>) -> vec3<f32> {
     let lin = clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0));
     let high = 1.055 * pow(lin, vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(high, lin * 12.92, lin <= vec3<f32>(0.0031308));
+}
+
+// Added to sRGB, breaks up the bands 8 bits leave in the sky's slow gradients.
+fn dither(pixel: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
 
 fn tonemap(x: vec3<f32>) -> vec3<f32> {

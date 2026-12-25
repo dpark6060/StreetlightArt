@@ -121,6 +121,8 @@ def _build_config() -> SceneConfig:
     config.weather.clouds.density = 0.2
     config.weather.lightning.still_strike = 3
     config.weather.lightning.radius_km = 3.0
+    config.weather.rain.direction = 60.0  # gusts only change a lean
+    config.moon.enabled = True
     return config
 
 

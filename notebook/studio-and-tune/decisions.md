@@ -6,6 +6,38 @@ tags: [gpu, studio, tune, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## A video loops with the waves (2026-12-25, uncommitted)
+
+The user asked for a video that loops perfectly, as long as a chosen number of wave
+periods (`gpu/video_loop.VideoLoop`).
+
+- **Rain and snow restart one by one.** The user asked for them to repeat with the
+  waves. Each particle goes back by what one loop moved it, at its own moment, faded
+  out for 0.4 s either side. Rejected: rounding speeds to whole boxes per loop. Snow
+  falls 22 m in 20 s through a 30 m box, so slow flakes would have hung in the air.
+- **Cars and clouds fade, by the user's design.** The last frames fade into where they
+  would have been before the start (time below 0), and the last frame is wholly that,
+  one frame before the first. The user expected cars to need less time than clouds, so
+  each has its own length. The water's calm patches come around after 8 km, so they
+  fade with the clouds. Rejected: laying out traffic that repeats once per loop, which
+  puts cars elsewhere than the stills have them.
+- **A fade mixes finished pictures, as light.** Whatever is the same in all of them stays
+  the same to the bit, no shader had to change, and 1, 2 or 4 renders cover any overlap
+  of the two fades.
+- **Shimmer winds and gusts are rounded** to whole noise tiles and whole waves per loop.
+- **Lightning is drawn ahead** (`scene/storm.StormLoop`), so no flash crosses the seam,
+  and one that is on flashes at least once.
+- **One frame per window frame, everything else locked.** The window stays alive for
+  Cancel, and no edit, background job or skyline can change the city mid-video.
+
+No sound in the file: the user approved leaving it out.
+
+**Lossless instead of uncompressed.** The user asked for uncompressed video. FFV1 in an
+`.mkv` keeps every pixel too, at 0.67 GB instead of 3.7 GB for 20 rainy seconds at
+1920x1080, and writing it takes about as long as the MP4. It stores RGB (`bgr0`), because
+YUV would round colors. Rejected: ProRes 4444, which QuickTime opens, but it was bigger
+(about 0.87 GB) and not exact (45 dB).
+
 ## A vibe is data in one list (2026-12-24, uncommitted)
 
 The user plans many vibes and asked for a clearly defined class. `Vibe`

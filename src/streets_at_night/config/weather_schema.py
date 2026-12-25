@@ -9,17 +9,23 @@ from dataclasses import dataclass, field
 
 from .ui_meta import MOTION, color_field, slider_field, ui
 
+_DIRECTION_TOOLTIP: str = (
+    "Which way it goes, as you see it: 0 is straight down, -180 all the way to the left, 180 all "
+    "the way to the right. It stays so when you turn the view.")
+
 
 @dataclass(kw_only=True)
 class WindConfig:
-    """The wind that leans the rain and pushes the snow and clouds."""
+    """The wind that pushes the clouds. Rain and snow have directions of their own."""
 
-    speed: float = slider_field(4.0, "Speed", "Leans rain and snow.", 0.0, 25.0, "m/s", "%.1f")
+    speed: float = slider_field(
+        4.0, "Speed", "How fast the clouds drift.", 0.0, 25.0, "m/s", "%.1f", MOTION)
     from_deg: float = slider_field(
-        250.0, "From", "Compass direction it blows from: 0 is north, 90 east.", 0.0, 360.0, "deg",
-        "%.0f")
+        250.0, "From", "Compass direction it blows from: 0 is north, 90 east. Turns the ripples on "
+        "water too.", 0.0, 360.0, "deg", "%.0f")
     gusts: float = slider_field(
-        0.3, "Gusts", "How much the speed rises and falls. 0 is a steady wind.", 0.0, 1.0)
+        0.3, "Gusts", "How much its speed rises and falls, and how much the lean of rain and snow "
+        "does. 0 is steady.", 0.0, 1.0)
 
 
 @dataclass(kw_only=True)
@@ -28,7 +34,8 @@ class PrecipitationConfig:
 
     enabled: bool = field(default=False, metadata=ui("On", "Let it fall."))
     amount: float = slider_field(0.5, "Amount", "How many are in the air.", 0.0, 1.0)
-    fall_speed: float
+    speed: float
+    direction: float
     size_mm: float
     brightness: float = slider_field(
         1.0, "Brightness", "How bright they are, lit or not.", 0.0, 4.0)
@@ -43,8 +50,11 @@ class PrecipitationConfig:
 class RainConfig(PrecipitationConfig):
     """Rain: fast streaks, and wet ground."""
 
-    fall_speed: float = slider_field(
-        7.0, "Fall speed", "Drizzle falls at 3 m/s, big drops at 9.", 1.0, 15.0, "m/s", "%.1f")
+    speed: float = slider_field(
+        7.0, "Speed", "Drizzle falls at 3 m/s, big drops at 9; a storm drives it faster. Faster "
+        "makes longer streaks.", 0.0, 40.0, "m/s", "%.1f")
+    direction: float = slider_field(
+        0.0, "Direction", _DIRECTION_TOOLTIP, -180.0, 180.0, fmt="%.0f")
     size_mm: float = slider_field(3.0, "Drop width", "Real drops are 1 to 5.", 0.5, 12.0, "mm", "%.1f")
     streak_ms: float = slider_field(
         33.0, "Streak", "How long each drop smears, as a camera's shutter time. Longer makes "
@@ -60,8 +70,11 @@ class RainConfig(PrecipitationConfig):
 class SnowConfig(PrecipitationConfig):
     """Snow: slow flakes that drift about, and white ground."""
 
-    fall_speed: float = slider_field(1.1, "Fall speed", "Real flakes fall at 0.5 to 2 m/s.",
-                                     0.2, 4.0, "m/s", "%.1f", MOTION)
+    speed: float = slider_field(
+        1.1, "Speed", "Real flakes fall at 0.5 to 2 m/s; a blizzard drives them at 15.", 0.0, 20.0,
+        "m/s", "%.1f", MOTION)
+    direction: float = slider_field(
+        0.0, "Direction", _DIRECTION_TOOLTIP, -180.0, 180.0, fmt="%.0f", work=MOTION)
     size_mm: float = slider_field(20.0, "Flake size", "Real flakes are 2 to 40.", 2.0, 60.0, "mm", "%.0f")
     flutter_m: float = slider_field(
         0.15, "Flutter", "How far flakes swing from side to side.", 0.0, 1.0, "m")
@@ -140,7 +153,7 @@ class WeatherConfig:
     is_over_look: bool = field(default=False, metadata=ui(
         "Keep its own colors", "Off, the weather lies under a vibe, which recolors it. On, it "
         "lies over the vibe in its own colors."))
-    wind: WindConfig = field(default_factory=WindConfig, metadata=ui("Wind", "What moves it all."))
+    wind: WindConfig = field(default_factory=WindConfig, metadata=ui("Wind", "What moves the clouds."))
     rain: RainConfig = field(default_factory=RainConfig, metadata=ui("Rain", "Streaks and wet ground."))
     snow: SnowConfig = field(default_factory=SnowConfig, metadata=ui("Snow", "Flakes and white ground."))
     clouds: CloudConfig = field(default_factory=CloudConfig, metadata=ui("Clouds", "A layer over the city."))

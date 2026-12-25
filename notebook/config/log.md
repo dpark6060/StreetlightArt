@@ -1,5 +1,10 @@
 # Config Log
 
+## 2026-12-25
+
+* **Update** (uncommitted): `[weather.rain]` and `[weather.snow]` gained `direction`, and `fall_speed` is now `speed`. No file in the repo had it, so there is no migration.
+* **Creation** (uncommitted): `[moon]` (`config/moon_schema.py`) and `stars.real_sky`, both in the look and off by default.
+
 ## 2026-12-24
 
 * **Update** (uncommitted): `[water]` gained `patch_speed` (3 m/s), and `ripple_m`'s slider goes to 200 m instead of 40.

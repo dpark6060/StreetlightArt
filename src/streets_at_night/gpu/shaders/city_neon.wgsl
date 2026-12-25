@@ -1,5 +1,6 @@
 // The look of every vibe (View > Vibe): the city's light turned into the vibe's
-// colors, under its own sky and haze. Plugs into city_composite.wgsl. Settings are
+// colors, under its own sky and haze. Plugs into city_composite.wgsl. Needs
+// city_moon_face.wgsl. Settings are
 // config/vibe_schema.py, packed by gpu/vibe_uniforms.py. Colors are sRGB.
 
 // Members must match gpu/vibe_uniforms.VIBE_BLOCK (tests/test_uniform_block.py checks).
@@ -27,9 +28,6 @@ struct Neon {
 };
 
 @group(1) @binding(0) var<uniform> neon: Neon;
-// Brightness of the moon's near side; the disc fills it. White without a picture.
-@group(1) @binding(1) var moon_map: texture_2d<f32>;
-@group(1) @binding(2) var moon_sampler: sampler;
 
 // Neighboring windows share a neon color: meters along the ground, and up.
 const SIGN_SIZE: vec3<f32> = vec3<f32>(9.0, 9.0, 3.5);
@@ -39,8 +37,6 @@ const SIGN_FAR: f32 = 1500.0;
 
 // How much of the moon's tint its dark side shows over the sky.
 const EARTHSHINE: f32 = 0.07;
-// Width of the moon's soft edge between light and dark, as a cosine.
-const TERMINATOR: f32 = 0.2;
 
 // Haze turns to its far color this many times slower than it builds up. By 60 km
 // it always has: that is where it meets the sky.
@@ -98,32 +94,6 @@ fn neon_disc(height: f32) -> vec3<f32> {
     return ramp3(0.5 - 0.5 * height, neon.disc_face);
 }
 
-// Where a view direction meets the disc: x right and y up, 1 at its edge.
-// ``angle`` is between the direction and the disc's center.
-fn disc_place(dir: vec3<f32>, angle: f32) -> vec2<f32> {
-    let center = neon.disc.xyz;
-    let right = normalize(vec3<f32>(center.y + 1e-6, -center.x, 0.0));
-    let across = dir - center * dot(dir, center);
-    return vec2<f32>(dot(across, right), dot(across, cross(right, center)))
-        * angle / neon.disc.w / max(sin(angle), 1e-6);
-}
-
-// How brightly the sun lights the moon, a ball, at a place on its disc: 0 to 1.
-// The light comes round from behind the moon by its right side to the viewer's.
-fn moon_light(place: vec2<f32>) -> f32 {
-    let toward_viewer = sqrt(max(1.0 - dot(place, place), 0.0));
-    let phase = neon.moon.y;
-    return smoothstep(0.0, TERMINATOR, place.x * sin(phase) - toward_viewer * cos(phase));
-}
-
-// How bright the moon's surface is at a place on its disc: its seas are darker.
-// ``pixel`` is a pixel's width on the disc, in radii.
-fn moon_surface(place: vec2<f32>, pixel: f32) -> f32 {
-    let level = log2(max(0.5 * pixel * f32(textureDimensions(moon_map).x), 1.0));
-    let uv = 0.5 + 0.5 * vec2<f32>(place.x, -place.y);
-    return mix(1.0, textureSampleLevel(moon_map, moon_sampler, uv, level).r, neon.moon.z);
-}
-
 // How much of the disc's glow color the haze takes on, at an angle from its center.
 fn haze_glow(angle: f32) -> f32 {
     return neon.extra.w * neon.haze.w * neon.extra.x
@@ -159,9 +129,9 @@ fn neon_backdrop(dir: vec3<f32>, pixel: vec2<f32>, lights: vec3<f32>, edge: f32)
     if (neon.moon.x > 0.5) {
         // The dark side is the sky, but hides the stars behind it.
         let dark = mix(mix(clear, glow_color, glow_share), glow_color, haze_share);
-        let place = disc_place(dir, angle);
-        face = mix(dark, face * moon_surface(place, edge / radius),
-                   mix(EARTHSHINE, 1.0, moon_light(place)));
+        let place = disc_place(dir, angle, neon.disc);
+        face = mix(dark, face * moon_surface(place, edge / radius, neon.moon.z),
+                   mix(EARTHSHINE, 1.0, moon_light(place, neon.moon.y)));
     }
     return mix(sky, face, disc * neon.extra.x * (1.0 - neon.extra.w * haze));
 }
@@ -197,11 +167,6 @@ fn adjust(color: vec3<f32>) -> vec3<f32> {
     let gray = vec3<f32>(dot(turned, vec3<f32>(0.2126, 0.7152, 0.0722)));
     let saturated = mix(gray, turned, neon.image.y);
     return ((saturated - 0.5) * neon.image.z + 0.5) * neon.image.w;
-}
-
-// Breaks up the bands 8 bits leave in the sky's slow gradients.
-fn dither(pixel: vec2<f32>) -> f32 {
-    return (fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
 
 // The haze in front of a surface: its color, and in w how much it covers.

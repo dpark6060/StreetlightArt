@@ -605,6 +605,7 @@ DEFAULTS: dict = {
         "brightness_max": 0.15,
         "color_variation": 15,
         "radius": 1.0,
+        "real_sky": False,
     },
     "heat_haze": {
         "enabled": True,

@@ -116,11 +116,29 @@ def test_rain_moves_on_with_the_motion(config, render):
     config.weather.rain.enabled = True
 
     # Act
-    still, again, later = render(), render(), render(motion=WeatherMotion(rain_fallen=1.0))
+    still, again = render(), render()
+    later = render(motion=WeatherMotion(rain=np.array([0.0, 0.0, -1.0])))
 
     # Assert
     assert np.array_equal(still, again)
     assert not np.array_equal(still, later)
+
+
+@pytest.mark.parametrize("direction, slant", [(90.0, 1.0), (-90.0, -1.0), (0.0, 0.0)])
+def test_rain_streaks_slant_the_way_it_goes(config, render, direction, slant):
+    """Halfway to the right, streaks run from upper left to lower right."""
+    # Arrange
+    rain = config.weather.rain
+    rain.enabled, rain.direction, rain.streak_ms, rain.brightness = True, direction, 60.0, 4.0
+
+    # Act
+    picture = render()[_SKY].mean(axis=-1)
+
+    # Assert: how alike the picture is along each diagonal
+    down_right = np.mean((picture[1:, 1:] - picture[:-1, :-1]) ** 2)
+    down_left = np.mean((picture[1:, :-1] - picture[:-1, 1:]) ** 2)
+    leaning = (down_left - down_right) / (down_left + down_right)
+    assert leaning * slant > 0.2 if slant else abs(leaning) < 0.1
 
 
 def test_clouds_cover_the_sky_and_not_what_stands_before_them(config, render):

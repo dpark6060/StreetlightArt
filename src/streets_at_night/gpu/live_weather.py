@@ -42,7 +42,7 @@ class LiveWeather:
 
         Args:
             config: Weather settings.
-            camera: The view, from which thunder is heard.
+            camera: The view, from which thunder is heard and rain and snow lean.
 
         Returns:
             The weather to draw now.
@@ -50,7 +50,7 @@ class LiveWeather:
         now = time.perf_counter()
         step = min(now - self._last_time, _MAX_STEP_S)
         self._last_time = now
-        self.motion.advance(config, step)
+        self.motion.advance(config, camera.get_right(), step)
         flash = self._storm.advance(config.lightning, step)
         if flash is not None:
             self._thunder.add_flash(*_get_hearing(np.array(flash.place), camera))

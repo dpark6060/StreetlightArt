@@ -1,8 +1,8 @@
 """Lightning: when it flashes and where, how bright it is, and the shape of a bolt.
 
 The live view's ``Storm`` draws flashes at random as time passes. A still picture
-shows one flash picked by number (``pick_strike``). At most ``MAX_PULSES`` pulses
-to a flash and ``MIN_DARK_S`` of dark between flashes keep any one second at three
+shows one flash picked by number (``pick_strike``), and a looping video a
+``StormLoop``, whose flashes are drawn ahead. At most ``MAX_PULSES`` pulses to a flash and ``MIN_DARK_S`` of dark between flashes keep any one second at three
 flashes or fewer, the limit of WCAG 2.3.1.
 """
 
@@ -177,6 +177,50 @@ class Storm:
         self.light = FlashLight(flash, flash.get_level(start, self._age_s))
         if self._age_s >= flash.duration_s:
             self._flash, self._dark_s = None, 0.0
+
+
+class StormLoop:
+    """The lightning of a looping video: flashes that all begin and end within it."""
+
+    def __init__(
+        self, config: LightningConfig, seed: int, center: np.ndarray, loop_s: float
+    ) -> None:
+        """Draw the flashes: at least one, if the loop has room for it.
+
+        Args:
+            config: Lightning settings.
+            seed: Repeats the same storm.
+            center: (2,) its middle, m.
+            loop_s: How long the loop takes.
+        """
+        self._flashes: list[tuple[float, Flash]] = []  # when each begins, in order
+        if not config.enabled:
+            return
+        rng = random.Random(seed)
+        mean_wait = max(60.0 / config.per_minute - MIN_DARK_S, 1e-3)
+        begin = MIN_DARK_S + rng.expovariate(1.0) * mean_wait
+        while begin < loop_s:
+            flash = _draw_flash(rng, config, center)
+            if begin + flash.duration_s <= loop_s:
+                self._flashes.append((begin, flash))
+            begin += flash.duration_s + MIN_DARK_S + rng.expovariate(1.0) * mean_wait
+        if not self._flashes:
+            flash = _draw_flash(rng, config, center)
+            spare = loop_s - flash.duration_s - MIN_DARK_S
+            if spare >= 0.0:
+                self._flashes.append((MIN_DARK_S + rng.uniform(0.0, spare), flash))
+
+    def get_light(self, start_s: float, end_s: float) -> FlashLight | None:
+        """The flash a frame shows, or None in the dark.
+
+        Args:
+            start_s: Seconds into the loop at which the frame before was drawn.
+            end_s: Seconds into the loop at which this one is.
+        """
+        for begin, flash in self._flashes:
+            if begin < end_s and start_s < begin + flash.duration_s:
+                return FlashLight(flash, flash.get_level(start_s - begin, end_s - begin))
+        return None
 
 
 def build_bolt(seed: int, top: np.ndarray, bottom: np.ndarray) -> np.ndarray:

@@ -12,10 +12,9 @@ from streets_at_night.scene.weather_motion import WeatherMotion
 
 @pytest.fixture
 def weather() -> WeatherConfig:
-    """Rain and snow in still air."""
+    """Rain and snow, straight down."""
     config = WeatherConfig()
     config.rain.enabled = config.snow.enabled = True
-    config.wind.speed = 0.0
     return config
 
 
@@ -61,16 +60,33 @@ def test_build_draw_moving_camera_leaves_drops_where_they_are(weather):
     assert np.mean(same) == pytest.approx(1.0 - 3.0 / rain.box_m, abs=0.05)
 
 
-def test_build_draw_fallen_distance_wraps_without_a_jump(weather):
+def test_build_draw_moved_distance_wraps_without_a_jump(weather):
     """Every drop's speed is a whole step of 1 / WRAP_STEPS, so all are back where they were."""
     # Arrange
-    rain = Rain()
+    rain, moved = Rain(), np.array([5.0, -3.0, -8.0])
     wrap = WRAP_STEPS * rain.box_m
 
     # Act
     draws = [
-        rain.build_draw(weather, WeatherMotion(rain_fallen=fallen), _build_camera(0.0), 1000.0)
-        for fallen in (5.0, 5.0 + wrap)]
+        rain.build_draw(weather, WeatherMotion(rain=way), _build_camera(0.0), 1000.0)
+        for way in (moved, moved + wrap * np.array([1.0, 0.0, -2.0]))]
 
     # Assert
     assert draws[0] == draws[1]
+
+
+@pytest.mark.parametrize("target", [(100.0, 0.0), (0.0, 100.0), (-70.0, -70.0)])
+def test_build_draw_leans_the_same_way_on_screen_from_any_side(weather, target):
+    # Arrange
+    weather.rain.direction, weather.rain.speed, weather.wind.gusts = 90.0, 10.0, 0.0
+    camera = Camera(
+        position=np.array([0.0, 0.0, 300.0]), target=np.array([*target, 280.0]), fov_deg=60.0,
+        aspect_ratio=16 / 9, near=1.0, far=5000.0)
+
+    # Act
+    draw = Rain().build_draw(weather, WeatherMotion(), camera, 1000.0)
+    velocity = FALL_BLOCK.unpack(draw.uniforms)["velocity"][:3]
+
+    # Assert: halfway between down and right
+    assert velocity @ camera.get_right() == pytest.approx(np.sqrt(50.0))
+    assert velocity[2] == pytest.approx(-np.sqrt(50.0))

@@ -456,9 +456,14 @@ GRADE_FIELDS: t.List[Field] = [
           RENDER),
     Field("stars.stars_enabled", "Stars", "Faint stars in the sky.", "checkbox",
           work=LIGHTS),
-    Field("stars.count", "Star count", "Number of stars.", "int", 0, 5000, LIGHTS),
-    Field("stars.brightness_min", "Star brightness", "Brightness range of stars.", "range",
-          0, 1, LIGHTS, attr_max="stars.brightness_max"),
+    Field("stars.real_sky", "Real sky", "Fix the stars in the sky, so they move with the view, "
+          "with a few bright ones among many faint ones. Hills and buildings hide them. Off, "
+          "they are dim dots that stay in the same place on the screen.", "checkbox", work=LIGHTS,
+          vibe_note="A vibe's stars stay fixed to the screen."),
+    Field("stars.count", "Star count", "Number of stars. With Real sky, about how many a view of "
+          "only sky, 60 degrees wide, shows.", "int", 0, 5000, LIGHTS),
+    Field("stars.brightness_min", "Star brightness", "Brightness range of stars. Real sky draws "
+          "them 6 times as bright.", "range", 0, 1, LIGHTS, attr_max="stars.brightness_max"),
 ]
 
 SHIMMER_FIELDS: t.List[Field] = [

@@ -10,6 +10,7 @@ from streets_at_night.scene.storm import (
     MIN_DARK_S,
     Flash,
     Storm,
+    StormLoop,
     build_bolt,
     pick_strike,
 )
@@ -120,6 +121,43 @@ def test_pick_strike_is_the_same_every_time_within_the_storm(config):
 def test_pick_strike_zero_or_off_is_none(config):
     assert pick_strike(config, _CENTER) is None
     assert pick_strike(LightningConfig(still_strike=3), _CENTER) is None
+
+
+def _run_loop(loop: StormLoop, seconds: float) -> np.ndarray:
+    """The brightness of every frame of a loop, and of the one after it."""
+    lights = [
+        loop.get_light((frame - 1) * _STEP_S, frame * _STEP_S)
+        for frame in range(round(seconds / _STEP_S) + 1)]
+    return np.array([0.0 if light is None else light.level for light in lights])
+
+
+@pytest.mark.parametrize("is_smooth", [False, True], ids=["flicker", "smooth"])
+@pytest.mark.parametrize("seed", range(20))
+def test_storm_loop_is_dark_where_its_ends_meet(config, seed, is_smooth):
+    """No flash is cut off, and the one after the seam keeps its distance."""
+    # Arrange
+    config.per_minute, config.is_smooth = 30.0, is_smooth
+
+    # Act
+    levels = _run_loop(StormLoop(config, seed, _CENTER, 20.0), 20.0)
+
+    # Assert
+    assert levels.max() > 0.1
+    assert not levels[: int(MIN_DARK_S / _STEP_S)].any()
+    assert levels[-1] < 0.02
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_storm_loop_flashes_at_least_once(config, seed):
+    """Lightning that is on shows, however rare it is."""
+    config.per_minute = 0.5
+    assert _run_loop(StormLoop(config, seed, _CENTER, 4.0), 4.0).max() > 0.1
+
+
+def test_storm_loop_off_or_too_short_stays_dark(config):
+    assert not _run_loop(StormLoop(config, 1, _CENTER, 1.0), 1.0).any()
+    config.enabled = False
+    assert not _run_loop(StormLoop(config, 1, _CENTER, 20.0), 20.0).any()
 
 
 def test_build_bolt_runs_from_the_cloud_to_the_ground():

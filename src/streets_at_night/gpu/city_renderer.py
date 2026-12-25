@@ -19,7 +19,7 @@ Passes per frame:
      and faintly on the sides of raised roads and on buildings
      ([buildings] reflectance).
   3. Lights: core/glow sprites (source-occlusion tested, shifted by the
-     atmospheric shimmer) and stars.
+     atmospheric shimmer) and stars, fixed to the screen or in the sky.
   4. Window glow: separable box blur of the window target.
   With any weather on (weather_renderer): the clouds after 2, which dim the stars in
   3; a lightning bolt in 3; rain and snow after 4.
@@ -28,11 +28,12 @@ Passes per frame:
   5. Composite (city_composite.wgsl): albedo + knee(pools) + windows + lights,
      exposure, tone map, sRGB. A look plugs in before the exposure and after the
      tone map: city_plain.wgsl (horizon glow, airlight, building outlines and
-     side shading, vignette) or, for a vibe, city_neon.wgsl. So does the weather:
-     city_weather.wgsl, or city_clear.wgsl without any. And the water:
+     side shading, vignette, and city_night_moon.wgsl's moon if it is on) or, for a
+     vibe, city_neon.wgsl. So does the weather: city_weather.wgsl, or city_clear.wgsl without any. And the water:
      city_water.wgsl, or city_dry.wgsl.
 """
 
+import enum
 import struct
 import typing as t
 from pathlib import Path
@@ -58,6 +59,7 @@ from .haze_buffers import HAZE_BYTES
 from .indirect_lights import IndirectLights
 from .light_table import CITY_POOL_FLOATS
 from .moon_map import load_moon_mips
+from .night_sky import MOON_BLOCK, SKY_STAR_FLOATS
 from .renderer import _ADDITIVE_BLEND, _ROW_ALIGN_BYTES
 
 HDR_FORMAT: str = wgpu.TextureFormat.rgba16float
@@ -86,6 +88,14 @@ _SPRITE_VERTICES: int = 6
 
 _UNIFORM = {"type": wgpu.BufferBindingType.uniform}
 _STAGES = wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT
+
+
+class _Look(enum.Enum):
+    """What colors a frame, by its files of the composite's shader."""
+
+    PLAIN = ("city_moonless.wgsl", "city_plain.wgsl")
+    MOON = ("city_moon_face.wgsl", "city_night_moon.wgsl", "city_plain.wgsl")
+    NEON = ("city_moon_face.wgsl", "city_neon.wgsl")
 
 
 def _shader(device: wgpu.GPUDevice, *names: str) -> wgpu.GPUShaderModule:
@@ -135,8 +145,10 @@ class CityRenderer:
         self._haze_uniforms = device.create_buffer(
             size=HAZE_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
         )
-        self._neon_uniforms = device.create_buffer(
-            size=VIBE_BLOCK.size, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
+        self._neon_uniforms, self._moon_uniforms = (
+            device.create_buffer(
+                size=block.size, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+            for block in (VIBE_BLOCK, MOON_BLOCK)
         )
         self._size: t.Tuple[int, int] = (0, 0)
         self._targets: t.Dict[str, wgpu.GPUTexture] = {}
@@ -150,7 +162,10 @@ class CityRenderer:
         self._terrain_group: t.Optional[wgpu.GPUBindGroup] = None
         self._terrain_grid: t.Tuple[int, int] = (0, 0)  # (rows, cols)
         self._heights: t.Optional[wgpu.GPUTextureView] = None
+        self._sky_stars: t.Tuple[t.Optional[wgpu.GPUBuffer], int] = (None, 0)
+        self._moon_map: t.Optional[wgpu.GPUTextureView] = None  # made for the first moon or vibe
         self._neon_group: t.Optional[wgpu.GPUBindGroup] = None  # made for the first vibe
+        self._moon_group: t.Optional[wgpu.GPUBindGroup] = None  # made for the first moon
         self._shore_group: t.Optional[wgpu.GPUBindGroup] = None  # None without water
         self._cars = CarRenderer(device)
         self._fixed_lights = FixedLights(device)
@@ -238,6 +253,14 @@ class CityRenderer:
             "stars": self._upload(stars, wgpu.BufferUsage.VERTEX),
         }
 
+    def set_sky_stars(self, stars: np.ndarray) -> None:
+        """Upload the stars that are fixed in the sky.
+
+        Args:
+            stars (np.ndarray): (N, SKY_STAR_FLOATS) float32 (gpu/night_sky.py).
+        """
+        self._sky_stars = self._upload(stars, wgpu.BufferUsage.VERTEX)
+
     def set_fixed_lights(self, pools: np.ndarray, lamps: np.ndarray) -> None:
         """Upload the lights that render() can work out itself (FixedLights.set_lights).
 
@@ -304,6 +327,7 @@ class CityRenderer:
         weather: t.Optional[WeatherFrame] = None,
         water: t.Optional[WaterFrame] = None,
         fixed: t.Optional[LightFrameInputs] = None,
+        moon: t.Optional[bytes] = None,
     ) -> None:
         """Render one frame of the uploaded geometry, windows and lights.
 
@@ -328,6 +352,8 @@ class CityRenderer:
                 uploaded geometry has water.
             fixed (LightFrameInputs, optional): Work out the uploaded fixed lights and
                 draw them on top of the uploaded lights.
+            moon (bytes, optional): Packed moon of the normal look
+                (gpu/night_sky.pack_moon); not together with ``neon``.
         """
         device = self._device
         self._ensure_targets(size)
@@ -364,13 +390,20 @@ class CityRenderer:
                 self._view("pools"), self._view("lights"), self._view("windows")))
         if neon is not None:
             device.queue.write_buffer(self._neon_uniforms, 0, neon)
-        self._composite_pass(encoder, target, target_format or self.output_format, neon is not None,
+            look = _Look.NEON
+        elif moon is not None:
+            device.queue.write_buffer(self._moon_uniforms, 0, moon)
+            look = _Look.MOON
+        else:
+            look = _Look.PLAIN
+        self._composite_pass(encoder, target, target_format or self.output_format, look,
                              weather is not None, water is not None)
         device.queue.submit([encoder.finish()])
 
     def render_offscreen(
         self, *args: t.Any, size: t.Tuple[int, int], neon: t.Optional[bytes] = None,
         weather: t.Optional[WeatherFrame] = None, water: t.Optional[WaterFrame] = None,
+        cars: t.Optional[CarFrameInputs] = None, moon: t.Optional[bytes] = None,
     ) -> np.ndarray:
         """Render to an offscreen rgba8unorm texture and read it back.
 
@@ -383,6 +416,8 @@ class CityRenderer:
             neon (bytes, optional): As render().
             weather (WeatherFrame, optional): As render().
             water (WaterFrame, optional): As render().
+            cars (CarFrameInputs, optional): As render().
+            moon (bytes, optional): As render().
 
         Returns:
             np.ndarray: (H, W, 3) uint8 sRGB image.
@@ -393,7 +428,7 @@ class CityRenderer:
             usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC,
         )
         self.render(*args, texture.create_view(), size, wgpu.TextureFormat.rgba8unorm, neon=neon,
-                    weather=weather, water=water)
+                    weather=weather, water=water, cars=cars, moon=moon)
         row_bytes = width * 4
         padded = (row_bytes + _ROW_ALIGN_BYTES - 1) // _ROW_ALIGN_BYTES * _ROW_ALIGN_BYTES
         data = self._device.queue.read_texture(
@@ -481,7 +516,7 @@ class CityRenderer:
              "texture": {"sample_type": wgpu.TextureSampleType.depth}},
         ])
 
-        # Group 1 of the neon composite: vibe settings, moon map + sampler.
+        # Group 1 of a composite with a moon: the vibe's or the moon's settings, moon map + sampler.
         self._neon_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT, "buffer": _UNIFORM},
             {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT,
@@ -571,32 +606,37 @@ class CityRenderer:
         self._clouded_star_pipeline = self._pipeline(
             [self._uniform_layout, self._cloud_layout], post, "vs_star", "fs_star_clouded",
             [_layout(STAR_FLOATS, [3, 3], "instance")], additive, None)
+        sky_stars = _shader(d, "city_common.wgsl", "city_sky_stars.wgsl")
+        self._sky_star_pipeline, self._clouded_sky_star_pipeline = (
+            self._pipeline(
+                [self._depth_layout, *more], sky_stars, "vs_sky_star", fs,
+                [_layout(SKY_STAR_FLOATS, [4, 3], "instance")], additive, None)
+            for fs, more in (("fs_sky_star", []), ("fs_sky_star_clouded", [self._cloud_layout])))
         hdr = [{"format": HDR_FORMAT}]
         self._blur_x = self._pipeline([self._blur_layout], post, "vs_fullscreen", "fs_blur_x", [], hdr, None)
         self._blur_y = self._pipeline([self._blur_layout], post, "vs_fullscreen", "fs_blur_y", [], hdr, None)
         self._composite_pipelines: t.Dict[
-            t.Tuple[str, bool, bool, t.Tuple[str, ...]], wgpu.GPURenderPipeline] = {}
+            t.Tuple[str, _Look, bool, t.Tuple[str, ...]], wgpu.GPURenderPipeline] = {}
 
     def _composite_pipeline(
-        self, fmt: str, is_neon: bool, has_weather: bool, has_water: bool
+        self, fmt: str, look: "_Look", has_weather: bool, has_water: bool
     ) -> wgpu.GPURenderPipeline:
         """A composite pipeline for an output format (created on first use)."""
         water_files = self._water.composite_files if has_water else ("city_dry.wgsl",)
         weather_files = self._weather.composite_files if has_weather else ("city_clear.wgsl",)
-        key = (fmt, is_neon, has_weather, water_files)
+        key = (fmt, look, has_weather, water_files)
         if key not in self._composite_pipelines:
             empty = self._empty_layout
             layouts = [
                 self._composite_layout,
-                self._neon_layout if is_neon else empty,
+                empty if look is _Look.PLAIN else self._neon_layout,
                 self._weather.composite_layout if has_weather else empty,
                 self._water.composite_layout if has_water else empty,
             ]
             # Each look compiles on its own, so one can't change another's rounding.
             module = _shader(
                 self._device, "city_common.wgsl", "pool_falloff.wgsl", "city_composite.wgsl",
-                "city_neon.wgsl" if is_neon else "city_plain.wgsl",
-                *weather_files, *water_files)
+                *look.value, *weather_files, *water_files)
             self._composite_pipelines[key] = self._pipeline(
                 layouts, module, "vs_composite", "fs_composite", [], [{"format": fmt}], None)
         return self._composite_pipelines[key]
@@ -689,18 +729,30 @@ class CityRenderer:
             )
         return texture.create_view()
 
-    def _get_neon_group(self) -> wgpu.GPUBindGroup:
-        """The neon composite's own bind group, which loads the moon map on first use."""
+    def _get_look_group(self, look: "_Look") -> wgpu.GPUBindGroup:
+        """A look's own bind group of the composite. The first moon loads its map."""
+        if look is _Look.PLAIN:
+            return self._empty_group
+        if look is _Look.MOON:
+            if self._moon_group is None:
+                self._moon_group = self._create_look_group(self._moon_uniforms)
+            return self._moon_group
         if self._neon_group is None:
-            self._neon_group = self._device.create_bind_group(
-                layout=self._neon_layout,
-                entries=[
-                    {"binding": 0, "resource": {"buffer": self._neon_uniforms}},
-                    {"binding": 1, "resource": self._upload_moon_map()},
-                    {"binding": 2, "resource": self._moon_sampler},
-                ],
-            )
+            self._neon_group = self._create_look_group(self._neon_uniforms)
         return self._neon_group
+
+    def _create_look_group(self, uniforms: wgpu.GPUBuffer) -> wgpu.GPUBindGroup:
+        """Settings of a look with a moon, and the moon map."""
+        if self._moon_map is None:
+            self._moon_map = self._upload_moon_map()
+        return self._device.create_bind_group(
+            layout=self._neon_layout,
+            entries=[
+                {"binding": 0, "resource": {"buffer": uniforms}},
+                {"binding": 1, "resource": self._moon_map},
+                {"binding": 2, "resource": self._moon_sampler},
+            ],
+        )
 
     def _create_shore_group(self, water_map: ZoneMap, color: np.ndarray) -> wgpu.GPUBindGroup:
         """What the terrain needs to mark water: city_shore.wgsl's Shore, and the map."""
@@ -896,11 +948,16 @@ class CityRenderer:
             lights.draw_sprites(render_pass)
         if bolt is not None:
             self._weather.draw_bolt(render_pass, self._get_depth_group(), bolt)
-        buffer, count = self._lights["stars"]
-        if count:
-            render_pass.set_pipeline(
-                self._star_pipeline if clouds is None else self._clouded_star_pipeline)
-            render_pass.set_bind_group(0, self._group(self._uniform_layout))
+        for (buffer, count), pipeline, clouded_pipeline, group in (
+            (self._lights["stars"], self._star_pipeline, self._clouded_star_pipeline,
+             self._group(self._uniform_layout)),
+            (self._sky_stars, self._sky_star_pipeline, self._clouded_sky_star_pipeline,
+             self._get_depth_group()),
+        ):
+            if not count:
+                continue
+            render_pass.set_pipeline(pipeline if clouds is None else clouded_pipeline)
+            render_pass.set_bind_group(0, group)
             if clouds is not None:
                 render_pass.set_bind_group(1, self._device.create_bind_group(
                     layout=self._cloud_layout, entries=[{"binding": 0, "resource": clouds}]))
@@ -924,16 +981,16 @@ class CityRenderer:
 
     def _composite_pass(
         self, encoder: wgpu.GPUCommandEncoder, target: wgpu.GPUTextureView, fmt: str,
-        is_neon: bool, has_weather: bool, has_water: bool,
+        look: "_Look", has_weather: bool, has_water: bool,
     ) -> None:
         """Grade everything into the output."""
         render_pass = encoder.begin_render_pass(color_attachments=[{
             "view": target, "load_op": "clear", "store_op": "store", "clear_value": (0, 0, 0, 1),
         }])
-        render_pass.set_pipeline(self._composite_pipeline(fmt, is_neon, has_weather, has_water))
+        render_pass.set_pipeline(self._composite_pipeline(fmt, look, has_weather, has_water))
         empty = self._empty_group
         render_pass.set_bind_group(0, self._get_scene_group())
-        render_pass.set_bind_group(1, self._get_neon_group() if is_neon else empty)
+        render_pass.set_bind_group(1, self._get_look_group(look))
         render_pass.set_bind_group(
             2, self._weather.create_composite_group() if has_weather else empty)
         render_pass.set_bind_group(3, self._water.create_composite_group() if has_water else empty)

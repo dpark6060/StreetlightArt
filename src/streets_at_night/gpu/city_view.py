@@ -8,7 +8,7 @@ import numpy as np
 import wgpu
 
 from ..camera.camera import Camera
-from ..config.schema import SceneConfig
+from ..config.schema import HeatHazeConfig, SceneConfig
 from ..config.vibe_schema import VibeConfig
 from ..models.terrain import Terrain
 from ..models.water import Water
@@ -41,9 +41,17 @@ from .light_table import (
     set_light_ground,
     set_light_water,
 )
+from .night_sky import (
+    SKY_STAR_FLOATS,
+    build_sky_stars,
+    drop_hidden_screen_stars,
+    drop_hidden_sky_stars,
+    pack_moon,
+)
 from .renderer import get_device
 from .sky_glow import SkyGlow
 from .vibe_uniforms import get_disc_direction, pack_vibe
+from .video_loop import CityMoment
 from .water_frame import MirrorKind, WaterFrame, WaterQuality, get_quality, pack_water
 from .water_waves import WaveTile
 from .weather_frame import WeatherFrame, build_weather_frame, get_haze_per_m, get_star_share
@@ -101,10 +109,21 @@ class CityView:
         self._cars: t.Optional[CarBuffers] = None        # packed when cars first drive
         self._tables: t.Dict[t.Tuple[bool, bool], LightTable] = {}  # parts of it, see _get_table
         self._light_key: t.Optional[tuple] = None        # what the uploaded lights are for
+        self._sky_star_key: t.Optional[tuple] = None     # what the uploaded sky stars are for
         self._has_fixed_lights: bool = False             # uploaded for lights_on_gpu
         self._nearest_building_m: float = 0.0
         self._haze_tile_key: t.Optional[tuple] = None
         self._sky_glow: t.Optional[SkyGlow] = None       # made when clouds first need it
+
+    @property
+    def has_cars(self) -> bool:
+        """True when the scene has cars that can drive."""
+        return self._traffic is not None and len(self._traffic) > 0
+
+    @property
+    def has_water(self) -> bool:
+        """True when the drawn geometry has water that ripples."""
+        return self._has_water
 
     def refresh_lights(self) -> None:
         """Re-evaluate every light from the config on the next frame."""
@@ -209,6 +228,7 @@ class CityView:
             cars = self._pack_cars(camera, size, reference_width, car_travel)
         self._renderer.render(
             *inputs, target, size, cars=cars, fixed=fixed, neon=self._pack_vibe(vibe),
+            moon=self._pack_moon(vibe),
             weather=self._build_weather(camera, weather, high_quality),
             water=self._build_water(
                 water_time, get_quality(mirror, high_quality), mirror_brightness, patch_m))
@@ -255,10 +275,40 @@ class CityView:
         """
         return self._renderer.render_offscreen(
             *self._inputs(camera, size, high_quality, encode_srgb=True, vibe=vibe), size=size,
-            neon=self._pack_vibe(vibe),
+            neon=self._pack_vibe(vibe), moon=self._pack_moon(vibe),
             weather=self._build_weather(camera, self.get_still_weather(motion), high_quality),
             water=self._build_water(
                 water_time, get_quality(MirrorKind.FULL, high_quality), patch_m=patch_m),
+        )
+
+    def render_moment(
+        self, camera: Camera, size: t.Tuple[int, int], moment: CityMoment,
+        vibe: t.Optional[VibeConfig] = None,
+    ) -> np.ndarray:
+        """Render one frame of a video offscreen, in High quality.
+
+        Args:
+            camera (Camera): Render camera.
+            size (tuple[int, int]): (width, height) in pixels.
+            moment (CityMoment): Where everything that moves is.
+            vibe (VibeConfig, optional): As draw().
+
+        Returns:
+            np.ndarray: (H, W, 3) uint8 sRGB image.
+        """
+        car_travel = moment.car_travel if self.has_cars else None
+        frame, _, *rest = self._inputs(
+            camera, size, high_quality=True, encode_srgb=True, with_cars=car_travel is None,
+            vibe=vibe)
+        cars = None
+        if car_travel is not None:
+            cars = self._pack_cars(camera, size, None, car_travel)
+        return self._renderer.render_offscreen(
+            frame, self._pack_haze(size[0], moment.shimmer_s, moment.haze), *rest, size=size,
+            neon=self._pack_vibe(vibe), moon=self._pack_moon(vibe), cars=cars,
+            weather=self._build_weather(camera, moment.weather, high_quality=True),
+            water=self._build_water(
+                moment.water_s, get_quality(MirrorKind.FULL, True), patch_m=moment.patch_m),
         )
 
     def get_still_weather(self, motion: t.Optional[WeatherMotion] = None) -> WeatherMoment:
@@ -320,7 +370,8 @@ class CityView:
         only parked cars are.
         """
         width, height = size
-        self._update_lights(camera, size, reference_width, with_cars, lights_on_gpu)
+        self._update_sky_stars(vibe)
+        self._update_lights(camera, size, reference_width, with_cars, lights_on_gpu, vibe)
         encode = self._encode_srgb if encode_srgb is None else encode_srgb
         light_angle, star_gain = MOON_ANGLE, 1.0
         if vibe is not None:
@@ -339,7 +390,7 @@ class CityView:
 
     def _update_lights(
         self, camera: Camera, size: t.Tuple[int, int], reference_width: t.Optional[int],
-        with_cars: bool, lights_on_gpu: bool,
+        with_cars: bool, lights_on_gpu: bool, vibe: t.Optional[VibeConfig],
     ) -> None:
         """Evaluate and upload the lights if what they depend on has changed.
 
@@ -349,22 +400,63 @@ class CityView:
             reference_width: As draw().
             with_cars: Include the cars, where they were placed.
             lights_on_gpu: Leave out all but the cars.
+            vibe: As draw().
         """
         haze_per_m = get_haze_per_m(self.config.weather)
+        has_real_sky = self._has_real_sky(vibe)
+        moon = self.config.moon if self._has_moon(vibe) and not has_real_sky else None
         key = (
             tuple(camera.position), tuple(camera.target), camera.fov_deg, size, reference_width,
-            with_cars, haze_per_m, lights_on_gpu,
+            with_cars, haze_per_m, lights_on_gpu, has_real_sky,
+            moon and (moon.side_deg, moon.height_deg, moon.radius_deg),
         )
         if key == self._light_key:
             return
         table = self._get_table(with_cars, with_fixed=not lights_on_gpu)
         pools, sprites = evaluate(
             table, self.config, camera, size[0], reference_width, haze_per_m)
-        self._renderer.set_lights(pools, sprites, build_stars(camera, *size, self.config))
+        stars = build_stars(camera, *size, self.config)
+        if has_real_sky:
+            stars = stars[:0]
+        elif moon is not None:
+            stars = drop_hidden_screen_stars(stars, camera, size, self.scene.camera, moon)
+        self._renderer.set_lights(pools, sprites, stars)
         if self._has_water:
             self._renderer.set_water_lamps(sprites[~np.isnan(sprites[:, 3])])
         self._nearest_building_m = get_nearest_building_m(camera, self._building_points)
         self._light_key = key
+
+    def _has_moon(self, vibe: t.Optional[VibeConfig]) -> bool:
+        """True when the normal look's moon shows. A vibe has its own sky."""
+        return vibe is None and self.config.moon.enabled
+
+    def _has_real_sky(self, vibe: t.Optional[VibeConfig]) -> bool:
+        """True when stars are fixed in the sky instead of on the screen."""
+        stars = self.config.stars
+        return vibe is None and stars is not None and stars.stars_enabled and stars.real_sky
+
+    def _pack_moon(self, vibe: t.Optional[VibeConfig]) -> t.Optional[bytes]:
+        """The moon's uniforms, or None without one."""
+        return pack_moon(self.scene.camera, self.config.moon) if self._has_moon(vibe) else None
+
+    def _update_sky_stars(self, vibe: t.Optional[VibeConfig]) -> None:
+        """Upload the stars fixed in the sky if what they depend on has changed."""
+        key = None
+        moon = self.config.moon if self._has_moon(vibe) else None
+        if self._has_real_sky(vibe):
+            key = (
+                dataclasses.astuple(self.config.stars), self.config.seed,
+                moon and (moon.side_deg, moon.height_deg, moon.radius_deg))
+        if key == self._sky_star_key:
+            return
+        self._sky_star_key = key
+        if key is None:
+            self._renderer.set_sky_stars(np.zeros((0, SKY_STAR_FLOATS), dtype=np.float32))
+            return
+        stars = build_sky_stars(self.config.stars, self.config.seed)
+        if moon is not None:
+            stars = drop_hidden_sky_stars(stars, self.scene.camera, moon)
+        self._renderer.set_sky_stars(stars)
 
     def _see_fixed_lights(
         self, camera: Camera, size: t.Tuple[int, int], reference_width: t.Optional[int]
@@ -424,9 +516,18 @@ class CityView:
         return dataclasses.replace(
             self.config, atmosphere=dataclasses.replace(atmos, falloff_distance=falloff))
 
-    def _pack_haze(self, width: int, shimmer_time: t.Optional[float]) -> bytes:
-        """The shimmer uniforms, with the noise tiles they need uploaded."""
-        haze = self.config.heat_haze
+    def _pack_haze(
+        self, width: int, shimmer_time: t.Optional[float],
+        haze: t.Optional[HeatHazeConfig] = None,
+    ) -> bytes:
+        """The shimmer uniforms, with the noise tiles they need uploaded.
+
+        Args:
+            width: Output width in pixels.
+            shimmer_time: Seconds into the shimmer; None holds the lights still.
+            haze: Settings to use instead of the config's.
+        """
+        haze = haze or self.config.heat_haze
         if haze is None or shimmer_time is None:
             return STILL_HAZE
         key = get_haze_tile_key(haze)

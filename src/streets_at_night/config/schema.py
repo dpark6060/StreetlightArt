@@ -4,6 +4,7 @@ import typing as t
 from dataclasses import dataclass, field
 
 from ..models.building import ZONE_CLASSES
+from .moon_schema import NightMoonConfig
 from .relief_schema import ReliefConfig
 from .ui_meta import GEOMETRY, HIDDEN, WINDOWS, ui
 from .vibe_schema import VibeConfig
@@ -397,6 +398,9 @@ class StarsConfig:
     brightness_max: float
     color_variation: int
     radius: float = 1.0
+    # Fixed in the sky instead of on the screen, a few bright among many faint
+    # (gpu.night_sky; GPU city renderer only).
+    real_sky: bool = False
 
 
 @dataclass
@@ -684,6 +688,7 @@ class SceneConfig:
     relief: ReliefConfig = field(default_factory=ReliefConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
     water: WaterConfig = field(default_factory=WaterConfig)
+    moon: NightMoonConfig = field(default_factory=NightMoonConfig)
     # By Vibe.name (see config.vibes).
     vibes: t.Dict[str, VibeConfig] = field(default_factory=build_vibe_configs)
     stars: t.Optional[StarsConfig] = None

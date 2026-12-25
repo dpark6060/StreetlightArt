@@ -30,13 +30,13 @@ splits values back into the place and look files
 ## Studio menus and settings panels
 
 All of Studio's settings are in an Adobe-style main menu bar: File (Save,
-Save As, Export), Edit (Undo), Streetlights, Commercial, Cars, Buildings,
+Save As, Export, Export Video), Edit (Undo), Streetlights, Commercial, Cars, Buildings,
 Ground, Scene, View (view quality, Match export brightness), Window (close all
 panels), plus a status bar along the bottom (status, fps, view quality, camera
 hint). There is no side panel.
 
 The File and Edit items have shortcuts, shown beside them: Cmd+S Save,
-Cmd+Shift+S Save As, Cmd+E Export, Cmd+Z Undo (Ctrl off macOS). Each item is a
+Cmd+Shift+S Save As, Cmd+E Export, Cmd+Shift+E Export Video, Cmd+Z Undo (Ctrl off macOS). Each item is a
 `MenuAction` (`gpu/ui/shortcuts.py`): label, keys, enabled flag and function.
 `StudioApp` builds them every frame, `draw_action_menu` draws them, and
 `get_shortcut_actions` reports the ones whose keys were pressed, skipping
@@ -69,6 +69,13 @@ the Ground > Water panel, which edits `[water]` in the look.
 `LivePicture` keeps the last picture and copies it to the window under the panels.
 Edits and finished jobs count through `_revision`. View > Faster while moving (off by
 default, session state too) draws a lighter picture until 0.25 s after the last change.
+
+File > Export Video opens `VideoPanel` (`gpu/video_panel.py`): length in wave periods
+(seconds without waves), cars and clouds moving or still, their fades, size, frame rate.
+`VideoLoop` (`gpu/video_loop.py`) plans every frame as one to four `CityMoment`s and
+their shares; `VideoRecorder` (`gpu/video_recorder.py`) renders one frame per window
+frame through `CityView.render_moment`, mixes them and writes the MP4, or a lossless FFV1 `.mkv`. Meanwhile
+`_draw_frame` and `_draw_ui` do nothing else ([decisions](decisions.md)).
 
 Undo (`gpu/ui/history.py`) keeps the last 10 changes, each a full config copy
 from before a press-to-release gesture plus its work tags; undo restores the

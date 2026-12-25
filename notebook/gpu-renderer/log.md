@@ -1,5 +1,10 @@
 # GPU Renderer Log
 
+## 2026-12-25
+
+* **Update** (uncommitted): Rain and snow have a direction, as seen, and no longer lean with the wind ([decisions](decisions.md)). Tests: `test_weather_motion.py`, `test_precipitation.py`, `test_weather_gpu.py`, `test_video_gpu.py`.
+* **Creation** (uncommitted): A moon and stars fixed in the sky for the normal look ([decisions](decisions.md)). Off, 21 frames are pixel-identical to before: Jackson Hole, and a test scene with and without water, weather and each vibe. Tests: `test_night_sky.py`, `test_look_settings.py`, `test_uniform_block.py`.
+
 ## 2026-12-24
 
 * **Update** (uncommitted): Clouds, weather haze and a vibe's haze and horizon glow cover the sky, sun and moon in water ([decisions](decisions.md)). Seattle over the Sound, 3200x1800, vaporwave, ripples moving, fast mirror, ms a frame before and after: 17.0 and 17.2 with a clear sky, 18.3 and 21.0 with clouds. Frames without water in Seattle and New York are pixel-identical to before, and so are New York's with water and neither weather nor a vibe. Tests: `test_water_gpu.py`, `test_uniform_block.py`.

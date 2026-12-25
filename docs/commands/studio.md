@@ -12,8 +12,9 @@ pops up over the view. Every edit shows up on the next frame or within a few
 seconds. **Edit > Undo** takes back the last change, and each panel's
 **Revert** button puts that panel back the way it was when you opened it.
 **File > Save** writes the TOML, **File > Save As...** writes it somewhere new,
-and **File > Export** renders a print-size PNG of the current view. Save,
-Save As, Export and Undo have [keyboard shortcuts](#keyboard-shortcuts).
+**File > Export** renders a print-size PNG of the current view, and
+**File > Export Video...** a [video that loops](#looping-video). Save,
+Save As, both exports and Undo have [keyboard shortcuts](#keyboard-shortcuts).
 
 This is the main tool for dialing in the look on the real city. Use
 [`tune`](tune.md) to get one fixture right up close, and
@@ -61,14 +62,14 @@ for the config camera, so they can look off from far-orbited views.
 
 | Menu | Items |
 | --- | --- |
-| File | **Save to `<file>`** (Cmd+S; writes through `write_config`; disabled with no config file), **Save As...** (Cmd+Shift+S; see [Saving](#saving)), **Export (`<quality>`)** (Cmd+E; renders the current orbit view offscreen at the `--quality` preset size to `output/<region_name>_studio_<YYYYmmdd_HHMMSS>.png`, always High view quality) |
+| File | **Save to `<file>`** (Cmd+S; writes through `write_config`; disabled with no config file), **Save As...** (Cmd+Shift+S; see [Saving](#saving)), **Export (`<quality>`)** (Cmd+E; renders the current orbit view offscreen at the `--quality` preset size to `output/<region_name>_studio_<YYYYmmdd_HHMMSS>.png`, always High view quality), **Export Video...** (Cmd+Shift+E; see [Looping video](#looping-video)) |
 | Edit | **Undo** (Cmd+Z): takes back the last change (see [Undo and Revert](#undo-and-revert)). Disabled when there is nothing to undo |
 | Streetlights | A submenu per road class (Highway, Highway ramp, Major road, Collector, Residential, Service) with **All pools** (when the class has more than one pool), **Unlit share** (when it has one), and **Pool 0**, **Pool 1**, ... |
 | Commercial | Parking lots, Signs, Storefronts, Wall lights |
 | Cars | Headlights, Taillights, **Traffic** submenu: Density, Speed, Gaps (see [Moving cars](#moving-cars)) |
 | Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs** (colors, shading). **Outlines and shading**: a faint outline and lighter and darker sides, which set overlapping buildings apart. **Surface**: Reflectance, how much light walls and roofs catch from nearby streetlights, parking lights and headlights (re-renders live). **Skyline**: real 3D buildings (see [Skyline](#skyline)). Only when the config has `[buildings]` |
 | Ground | Ground and road colors, **Terrain** (on/off, vertical exaggeration; see [Terrain](#terrain)), **Water** (see [Water](#water)) |
-| Scene | Ground pools (pool brightness, knee, citywide color shift), Atmosphere, Glow, Grade and sky (exposure, tone map, vignette, stars), **Shimmer** submenu (see [Shimmer](#shimmer)) |
+| Scene | Ground pools (pool brightness, knee, citywide color shift), Atmosphere, Glow, Grade and sky (exposure, tone map, vignette, stars), **Moon** (see [Moon and stars](#moon-and-stars)), **Shimmer** submenu (see [Shimmer](#shimmer)) |
 | Weather | All weather (its own colors or a vibe's, and the wind), Rain, Snow, Clouds, Lightning (see [Weather](#weather)) |
 | View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. **Match export brightness** (see [Matching the export's brightness](#matching-the-exports-brightness)). **Shimmer** (see [Shimmer](#shimmer)). **Moving cars** (see [Moving cars](#moving-cars)). **Moving weather** (see [Weather](#weather)). **Moving water** (see [Water](#water)). **Faster while moving** and its **While moving** submenu (see [Faster while moving](#faster-while-moving)). **Vibe** submenu: Vaporwave and Cyberpunk (see [Vibes](#vibes)). **Camera** (see [Camera](#camera)). Session only, not saved, except the settings in the Vibe panels |
 | Window | Close all panels |
@@ -80,6 +81,7 @@ for the config camera, so they can look off from far-orbited views.
 | Cmd+S | File > Save |
 | Cmd+Shift+S | File > Save As... |
 | Cmd+E | File > Export |
+| Cmd+Shift+E | File > Export Video... |
 | Cmd+Z | Edit > Undo |
 
 The keys are shown beside each menu item. Off macOS, use Ctrl in place of Cmd.
@@ -87,6 +89,32 @@ A shortcut does exactly what its menu item does, and does nothing while the
 item is greyed out (Save with no config file, Save As while its dialog is open,
 Undo with nothing to undo). While you are typing in a text field, Cmd+Z undoes
 the typing and leaves Studio's changes alone; Cmd+S and Cmd+E still work.
+
+### Looping video
+
+**File > Export Video...** writes a video of the current view that loops without a
+jump, to `output/<region_name>_loop_<YYYYmmdd_HHMMSS>.mp4` (or `.mkv`). It starts from what is
+on screen, has no sound, and is always High view quality.
+
+- **Wave periods**: how often the waves repeat before the video does. One period is
+  **Ground > Water > Loop** divided by its **Speed**; the window shows the total.
+  Where no water moves you pick **Seconds** instead.
+- **Cars**, **Clouds**: Moving or Still. The window opens with what the view does.
+- **Car fade**, **Cloud fade**: nothing brings cars or clouds back by the end, so
+  the last seconds fade into where they would have been just before the start. The
+  water's calm patches fade with the clouds. A fade takes at most half the video.
+- **Size** and **30 or 60 fps**.
+- **MP4** or **Lossless**. Lossless keeps every pixel exactly as rendered, in an
+  `.mkv` file (FFV1) that VLC plays and QuickTime doesn't. 20 rainy seconds at 30 fps
+  take about 0.7 GB at 1920 x 1080 and 1.8 GB at 3840 x 2160; the MP4 takes 0.14 GB at
+  1920 x 1080.
+
+Ripples, rain, snow and lightning always move and always loop. Shimmer does when
+**View > Shimmer** is on. Shimmer and gusts change speed a little to fit. A video
+with lightning on has at least one flash, if it is long enough for one.
+
+While it is written, Studio shows its progress and a **Cancel** button, and nothing
+else can be changed. Frames inside a fade take 2 to 4 times as long.
 
 ### Matching the export's brightness
 
@@ -155,6 +183,20 @@ roads use Residential):
 - **Gaps**: the closest two cars in a lane get, and how bunched traffic is
   (the share of cars following at that distance). Re-places lights.
 
+### Moon and stars
+
+**Scene > Moon** puts a moon in the normal night sky (off by default): place, size,
+phase, surface, tint, brightness and glow. Left / right 0 is where the config camera
+faces, so a camera that looks down has to tilt up to see it. Hills, buildings and
+clouds hide it, and water mirrors it. It doesn't light the land.
+
+**Scene > Grade and sky > Real sky** (off by default, needs **Stars** on) fixes the
+stars in the sky, a few bright ones among many faint ones. Off, they are dim dots
+that stay in the same place on the screen. Star count and brightness work for both.
+
+Both show in Export, Export Video and `render --gpu`, and are saved in the look file.
+A vibe has its own moon and keeps the stars on the screen, so these are grayed out in one.
+
 ### Weather
 
 The **Weather** menu has a panel each for rain, snow, clouds and lightning. Each
@@ -162,10 +204,13 @@ has an **On** box, and any of them can be on together. They work with the normal
 look and with every vibe, and Export and `render --gpu` draw them.
 
 - **All weather > Keep its own colors**: off, the weather lies under a vibe, which
-  recolors it. On, it lies over the vibe in its own colors. **Wind** leans the rain
-  and pushes the snow and clouds.
+  recolors it. On, it lies over the vibe in its own colors. **Wind** pushes the
+  clouds and turns the ripples on water. **Gusts** also vary the lean of rain and snow.
 - **Rain** also darkens the ground and lets it mirror lamps. **Snow** also whitens
   ground and roofs. Both make the far city fade.
+- **Rain** and **Snow** each have a **Speed** and a **Direction**. Direction is as you
+  see it: 0 is straight down, -180 all the way to the left, 180 all the way to the
+  right. It stays that way when you turn the view.
 - **Clouds** are one layer. Height, thickness, coverage, color and darkness are
   settings. The city lights it from below, and the camera can go above it.
 - **Lightning > Frequency** is flashes per minute. **Bolts** is the share that

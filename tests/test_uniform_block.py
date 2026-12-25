@@ -12,6 +12,7 @@ from streets_at_night.gpu.bolts import BOLT_BLOCK
 from streets_at_night.gpu.city_frame import FRAME_BLOCK
 from streets_at_night.gpu.clouds import CLOUD_BLOCK
 from streets_at_night.gpu.fixed_lights import LIGHT_BLOCK
+from streets_at_night.gpu.night_sky import MOON_BLOCK
 from streets_at_night.gpu.precipitation import FALL_BLOCK
 from streets_at_night.gpu.uniform_block import UniformBlock
 from streets_at_night.gpu.vibe_uniforms import VIBE_BLOCK
@@ -47,8 +48,9 @@ def _read_struct(file_name: str, struct: str) -> dict[str, int]:
         (CLOUD_BLOCK, "city_cloud_layer.wgsl", "Clouds"), (BOLT_BLOCK, "city_bolts.wgsl", "Bolt"),
         (WATER_BLOCK, "city_waves.wgsl", "Water"),
         (LIGHT_BLOCK, "city_fixed_lights.wgsl", "LightFrame"),
+        (MOON_BLOCK, "city_night_moon.wgsl", "Moon"),
     ],
-    ids=["frame", "vibe", "weather", "fall", "clouds", "bolt", "water", "lights"],
+    ids=["frame", "vibe", "weather", "fall", "clouds", "bolt", "water", "lights", "moon"],
 )
 def test_block_has_the_shaders_members_in_the_shaders_order(block, file_name, struct):
     """A member added on one side only would shift every one after it."""
