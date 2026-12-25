@@ -14,7 +14,7 @@ import geopandas as gpd
 import pytest
 import requests
 from osmnx._errors import InsufficientResponseError, ResponseStatusCodeError
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from streets_at_night.data import osm_loader
 from streets_at_night.data.osm_loader import (
@@ -24,6 +24,7 @@ from streets_at_night.data.osm_loader import (
     load_building_parts,
     load_roads,
     load_service_roads,
+    load_water,
 )
 
 
@@ -323,6 +324,36 @@ def test_load_building_parts_none_mapped_or_offline(tmp_path):
         assert load_building_parts(_BBOX, tmp_path) is None
         assert len(load_building_parts(_BBOX, tmp_path)) == 0
         assert len(load_building_parts(_BBOX, tmp_path)) == 0
+
+
+def test_load_water_keeps_areas_and_coastline_and_caches_them(tmp_path):
+    # Arrange: a lake, a coastline, and a spring mapped as a point
+    features = gpd.GeoDataFrame(
+        {"natural": ["water", "coastline", "water"], "water": ["lake", None, None],
+         "geometry": [Polygon([(0, 0), (1, 0), (1, 1)]), LineString([(0, 0), (1, 1)]),
+                      Point(0, 0)]},
+        crs="EPSG:4326",
+    )
+    with mock.patch.object(
+        osm_loader.ox, "features_from_bbox", autospec=True, return_value=features
+    ) as download:
+        # Act
+        load_water(_BBOX, tmp_path)
+        water = load_water(_BBOX, tmp_path)
+
+    # Assert: a tag nothing here has is still a column
+    download.assert_called_once()
+    assert water["natural"].tolist() == ["water", "coastline"]
+    assert water["intermittent"].isna().all()
+
+
+def test_load_water_none_mapped_or_offline(tmp_path):
+    with mock.patch.object(osm_loader.ox, "features_from_bbox", autospec=True,
+                           side_effect=[requests.ConnectionError, InsufficientResponseError]):
+        # Act & Assert: a failure isn't cached, an empty answer is
+        assert load_water(_BBOX, tmp_path) is None
+        assert len(load_water(_BBOX, tmp_path)) == 0
+        assert len(load_water(_BBOX, tmp_path)) == 0
 
 
 def test_load_service_roads_none_mapped_is_an_empty_cached_result(tmp_path):

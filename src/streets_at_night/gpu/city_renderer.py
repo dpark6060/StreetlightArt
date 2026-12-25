@@ -6,10 +6,12 @@ color map the terrain samples.
 Passes per frame:
   0. Moving cars, when they drive: a compute pass (car_renderer) writes the
      sprites and pools of the cars in view, drawn along with the rest in 2 and 3.
+     When windows changed, another works out the light they cast on walls
+     (window_glow), which pass 1 reads.
   1. Surfaces: the terrain (painted per pixel with zone colors and roads,
      albedo alpha 1 = ground), raised roads (alpha 1 to 2 on top, -1 and down
      on the sides), then roofs and walls (alpha 0, or 3 and up while they
-     catch light), all depth tested (reversed depth: 1 at the near plane, 0
+     catch light or have shaded sides), all depth tested (reversed depth: 1 at the near plane, 0
      at the far plane). Walls also write procedural window emission to a
      second target.
   2. Pool decals: every pooled light's box around its pool, lit only where
@@ -19,9 +21,16 @@ Passes per frame:
   3. Lights: core/glow sprites (source-occlusion tested, shifted by the
      atmospheric shimmer) and stars.
   4. Window glow: separable box blur of the window target.
-  5. Composite: albedo + knee(pools) + windows + lights + horizon glow +
-     airlight, then vignette, exposure, tone map, sRGB. Vibes have
-     their own composite (city_neon.wgsl).
+  With any weather on (weather_renderer): the clouds after 2, which dim the stars in
+  3; a lightning bolt in 3; rain and snow after 4.
+  With water that reflects (water_renderer): pass 1 marks it (city_shore.wgsl), lamps
+  and buildings are drawn in it after 4, and the composite adds the sky.
+  5. Composite (city_composite.wgsl): albedo + knee(pools) + windows + lights,
+     exposure, tone map, sRGB. A look plugs in before the exposure and after the
+     tone map: city_plain.wgsl (horizon glow, airlight, building outlines and
+     side shading, vignette) or, for a vibe, city_neon.wgsl. So does the weather:
+     city_weather.wgsl, or city_clear.wgsl without any. And the water:
+     city_water.wgsl, or city_dry.wgsl.
 """
 
 import struct
@@ -31,15 +40,24 @@ from pathlib import Path
 import numpy as np
 import wgpu
 
+from .bolts import BoltDraw
 from .car_buffers import CarBuffers
 from .car_renderer import CarFrameInputs, CarRenderer
 from .city_buffers import ROOF_FLOATS, ZONE_FLOATS, CityGeometry, ZoneMap
-from .city_frame import CITY_FRAME_BYTES, STAR_FLOATS
-from .vibes import NEON_BYTES
+from .city_frame import FRAME_BLOCK, STAR_FLOATS
+from .vibe_uniforms import VIBE_BLOCK
+from .water_frame import WaterFrame
+from .water_renderer import WaterRenderer
+from .weather_frame import WeatherFrame
+from .weather_renderer import WeatherRenderer
+from .window_glow import WindowGlow
 from .deck_buffers import DECK_FLOATS
 from .gpu_scene import SPRITE_FLOATS
+from .fixed_lights import FixedLights, LightFrameInputs
 from .haze_buffers import HAZE_BYTES
+from .indirect_lights import IndirectLights
 from .light_table import CITY_POOL_FLOATS
+from .moon_map import load_moon_mips
 from .renderer import _ADDITIVE_BLEND, _ROW_ALIGN_BYTES
 
 HDR_FORMAT: str = wgpu.TextureFormat.rgba16float
@@ -50,6 +68,7 @@ DEPTH_COMPARE: str = wgpu.CompareFunction.greater
 DEPTH_CLEAR: float = 0.0
 # sRGB storage keeps the dark zone colors' precision; sampling returns linear.
 ZONE_MAP_FORMAT: str = wgpu.TextureFormat.rgba8unorm_srgb
+WATER_MAP_FORMAT: str = wgpu.TextureFormat.r8unorm
 
 # TerrainParams in city_terrain.wgsl: five vec4s.
 TERRAIN_PARAMS_FLOATS: int = 20
@@ -111,29 +130,39 @@ class CityRenderer:
         self._device = device
         self.output_format = output_format
         self._uniforms = device.create_buffer(
-            size=CITY_FRAME_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
+            size=FRAME_BLOCK.size, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
         )
         self._haze_uniforms = device.create_buffer(
             size=HAZE_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
         )
         self._neon_uniforms = device.create_buffer(
-            size=NEON_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
+            size=VIBE_BLOCK.size, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
         )
         self._size: t.Tuple[int, int] = (0, 0)
         self._targets: t.Dict[str, wgpu.GPUTexture] = {}
         self._geometry: t.Dict[str, t.Tuple[t.Optional[wgpu.GPUBuffer], int]] = {}
         self._lights: t.Dict[str, t.Tuple[t.Optional[wgpu.GPUBuffer], int]] = {}
         self._walls: t.Optional[wgpu.GPUBuffer] = None
+        self._wall_records: t.Optional[np.ndarray] = None
         self._window_buildings: t.Optional[wgpu.GPUBuffer] = None
+        self._window_records: t.Optional[np.ndarray] = None
         self._window_floors: t.Optional[wgpu.GPUBuffer] = None
         self._terrain_group: t.Optional[wgpu.GPUBindGroup] = None
         self._terrain_grid: t.Tuple[int, int] = (0, 0)  # (rows, cols)
         self._heights: t.Optional[wgpu.GPUTextureView] = None
+        self._neon_group: t.Optional[wgpu.GPUBindGroup] = None  # made for the first vibe
+        self._shore_group: t.Optional[wgpu.GPUBindGroup] = None  # None without water
         self._cars = CarRenderer(device)
+        self._fixed_lights = FixedLights(device)
+        self._window_glow = WindowGlow(device)
         self._decal_box = device.create_buffer_with_data(
             data=_DECAL_BOX, usage=wgpu.BufferUsage.INDEX)
         self._build_layouts()
         self._build_pipelines()
+        self._weather = WeatherRenderer(
+            device, self._depth_layout, {"format": HDR_FORMAT, "blend": _ADDITIVE_BLEND})
+        self._water = WaterRenderer(
+            device, (self._decal_layout, self._composite_layout), _ADDITIVE_BLEND)
         self.set_haze_tiles(np.zeros((1, 1, 1, 4), dtype=np.float16))
 
     # ------------------------------------------------------------------
@@ -154,13 +183,16 @@ class CityRenderer:
         self._walls = self._device.create_buffer_with_data(
             data=np.ascontiguousarray(geometry.walls), usage=wgpu.BufferUsage.STORAGE
         )
+        self._wall_records = geometry.walls
+        self._window_glow.forget()
         self._heights = self._upload_heights(geometry.terrain.heights)
         self._terrain_group = self._device.create_bind_group(
             layout=self._terrain_layout,
             entries=[
                 {"binding": 0, "resource": {"buffer": self._upload_terrain_params(geometry)}},
                 {"binding": 1, "resource": self._heights},
-                {"binding": 2, "resource": self._render_zone_map(geometry.zones)},
+                {"binding": 2, "resource": self._render_map(
+                    geometry.zones, self._zone_map_pipeline, ZONE_MAP_FORMAT)},
                 {"binding": 3, "resource": self._zone_sampler},
                 *[
                     {"binding": i, "resource": {"buffer": self._storage(data)}}
@@ -172,6 +204,9 @@ class CityRenderer:
             ],
         )
         self._terrain_grid = geometry.terrain.heights.shape
+        self._shore_group = None
+        if geometry.water_map is not None:
+            self._shore_group = self._create_shore_group(geometry.water_map, geometry.water_color)
 
     def set_windows(self, buildings: np.ndarray, floors: np.ndarray) -> None:
         """Upload the packed window table (gpu/window_buffers.pack_window_table).
@@ -186,6 +221,8 @@ class CityRenderer:
         self._window_floors = self._device.create_buffer_with_data(
             data=np.ascontiguousarray(floors), usage=wgpu.BufferUsage.STORAGE
         )
+        self._window_records = buildings
+        self._window_glow.forget()
 
     def set_lights(self, pools: np.ndarray, sprites: np.ndarray, stars: np.ndarray) -> None:
         """Upload the lights every following frame draws, until the next call.
@@ -200,6 +237,23 @@ class CityRenderer:
             "sprites": self._upload(sprites, wgpu.BufferUsage.VERTEX),
             "stars": self._upload(stars, wgpu.BufferUsage.VERTEX),
         }
+
+    def set_fixed_lights(self, pools: np.ndarray, lamps: np.ndarray) -> None:
+        """Upload the lights that render() can work out itself (FixedLights.set_lights).
+
+        Args:
+            pools (np.ndarray): (K, CITY_POOL_FLOATS) float32.
+            lamps (np.ndarray): (N, SPRITE_FLOATS) float32.
+        """
+        self._fixed_lights.set_lights(pools, lamps)
+
+    def set_water_lamps(self, sprites: np.ndarray) -> None:
+        """Upload the lamps that show in water (WaterRenderer.set_lamps).
+
+        Args:
+            sprites (np.ndarray): (N, SPRITE_FLOATS) float32 light sprites.
+        """
+        self._water.set_lamps(sprites)
 
     def set_cars(self, buffers: CarBuffers) -> None:
         """Upload the cars that render() can drive (gpu/car_buffers.pack_traffic).
@@ -240,12 +294,16 @@ class CityRenderer:
         frame: bytes,
         haze: bytes,
         sky_linear: t.Tuple[float, float, float],
-        light_buildings: bool,
+        marks_buildings: bool,
+        wall_glow_reach_m: t.Optional[float],
         target: wgpu.GPUTextureView,
         size: t.Tuple[int, int],
         target_format: t.Optional[str] = None,
         cars: t.Optional[CarFrameInputs] = None,
         neon: t.Optional[bytes] = None,
+        weather: t.Optional[WeatherFrame] = None,
+        water: t.Optional[WaterFrame] = None,
+        fixed: t.Optional[LightFrameInputs] = None,
     ) -> None:
         """Render one frame of the uploaded geometry, windows and lights.
 
@@ -253,8 +311,10 @@ class CityRenderer:
             frame (bytes): Packed city frame uniforms.
             haze (bytes): Packed shimmer uniforms (gpu/haze_buffers).
             sky_linear (tuple[float, float, float]): Linear sky color.
-            light_buildings (bool): Buildings catch pools (the frame's
-                reflectance is above 0).
+            marks_buildings (bool): Walls and roofs write their
+                surface into the albedo's alpha (city_frame.marks_buildings).
+            wall_glow_reach_m (float, optional): How far windows' light spreads
+                on walls; None while its strength is 0.
             target (wgpu.GPUTextureView): Output view.
             size (tuple[int, int]): (width, height) in pixels.
             target_format (str, optional): Format of target; defaults to
@@ -262,35 +322,67 @@ class CityRenderer:
             cars (CarFrameInputs, optional): Drive the uploaded cars and draw
                 them on top of the uploaded lights.
             neon (bytes, optional): Packed settings of a vibe
-                (gpu/vibes.pack_neon), which recolor the frame.
+                (gpu/vibe_uniforms.pack_vibe), which recolor the frame.
+            weather (WeatherFrame, optional): Clouds, rain, snow and lightning.
+            water (WaterFrame, optional): The water's ripples; given exactly when the
+                uploaded geometry has water.
+            fixed (LightFrameInputs, optional): Work out the uploaded fixed lights and
+                draw them on top of the uploaded lights.
         """
         device = self._device
         self._ensure_targets(size)
         device.queue.write_buffer(self._uniforms, 0, frame)
         device.queue.write_buffer(self._haze_uniforms, 0, haze)
         encoder = device.create_command_encoder()
+        written = []  # lights that compute passes write
         if cars is not None:
             self._cars.drive(encoder, cars, self._heights, _SPRITE_VERTICES, len(_DECAL_BOX))
+            written.append(self._cars)
+        if fixed is not None:
+            self._fixed_lights.see(encoder, fixed, _SPRITE_VERTICES, len(_DECAL_BOX))
+            written.append(self._fixed_lights)
+        if wall_glow_reach_m is not None:
+            self._window_glow.update(
+                encoder, wall_glow_reach_m, (self._wall_records, self._walls),
+                (self._window_records, self._window_buildings), self._window_floors)
         self._surface_pass(encoder, sky_linear)
-        self._decal_pass(encoder, light_buildings, cars is not None)
-        self._light_pass(encoder, cars is not None)
+        self._decal_pass(encoder, marks_buildings, written)
+        clouds = None
+        if weather is not None:
+            self._weather.begin_frame(weather.uniforms, size)
+            clouds = self._weather.draw_clouds(encoder, self._get_depth_group(), weather.clouds)
+        self._light_pass(
+            encoder, written, clouds, None if weather is None else weather.bolt)
         self._blur_passes(encoder)
+        if water is not None:
+            self._water.begin_frame(water, size)
+            self._water.draw_lamps(
+                encoder, self._get_surface_group(), None if fixed is None else self._fixed_lights)
+            self._water.draw_mirror(encoder, self._get_scene_group())
+        if weather is not None:
+            self._weather.draw_falls(encoder, self._get_depth_group(), weather.falls, (
+                self._view("pools"), self._view("lights"), self._view("windows")))
         if neon is not None:
             device.queue.write_buffer(self._neon_uniforms, 0, neon)
-        self._composite_pass(encoder, target, target_format or self.output_format, neon is not None)
+        self._composite_pass(encoder, target, target_format or self.output_format, neon is not None,
+                             weather is not None, water is not None)
         device.queue.submit([encoder.finish()])
 
     def render_offscreen(
-        self, *args: t.Any, size: t.Tuple[int, int], neon: t.Optional[bytes] = None
+        self, *args: t.Any, size: t.Tuple[int, int], neon: t.Optional[bytes] = None,
+        weather: t.Optional[WeatherFrame] = None, water: t.Optional[WaterFrame] = None,
     ) -> np.ndarray:
         """Render to an offscreen rgba8unorm texture and read it back.
 
         The frame uniforms must have encode_srgb set (rgba8unorm is linear).
 
         Args:
-            *args: frame, haze, sky_linear, light_buildings (as render()).
+            *args: frame, haze, sky_linear, marks_buildings, wall_glow_reach_m (as
+                render()).
             size (tuple[int, int]): (width, height) in pixels.
             neon (bytes, optional): As render().
+            weather (WeatherFrame, optional): As render().
+            water (WaterFrame, optional): As render().
 
         Returns:
             np.ndarray: (H, W, 3) uint8 sRGB image.
@@ -300,7 +392,8 @@ class CityRenderer:
             size=(width, height, 1), format=wgpu.TextureFormat.rgba8unorm,
             usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC,
         )
-        self.render(*args, texture.create_view(), size, wgpu.TextureFormat.rgba8unorm, neon=neon)
+        self.render(*args, texture.create_view(), size, wgpu.TextureFormat.rgba8unorm, neon=neon,
+                    weather=weather, water=water)
         row_bytes = width * 4
         padded = (row_bytes + _ROW_ALIGN_BYTES - 1) // _ROW_ALIGN_BYTES * _ROW_ALIGN_BYTES
         data = self._device.queue.read_texture(
@@ -319,10 +412,12 @@ class CityRenderer:
         """Bind group layouts: surfaces, depth-reading passes, blur, composite."""
         d = self._device
         storage = {"type": wgpu.BufferBindingType.read_only_storage}
-        # Walls, window table buildings, window table floors.
+        # Walls, window table buildings and floors, stored window glow (first
+        # cell of each wall, cells).
         self._surface_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": _STAGES, "buffer": _UNIFORM},
-            *[{"binding": i, "visibility": _STAGES, "buffer": storage} for i in (1, 2, 3)],
+            *[{"binding": i, "visibility": _STAGES, "buffer": storage}
+              for i in (1, 2, 3, 4, 5)],
         ])
         float_tex = {"sample_type": wgpu.TextureSampleType.unfilterable_float}
         # Group 1 of the terrain pipeline: params, heights, zone map + sampler,
@@ -338,6 +433,14 @@ class CityRenderer:
               for i in (4, 5, 6)],
         ])
         self._zone_sampler = d.create_sampler(mag_filter="linear", min_filter="linear")
+        # Group 2 of the terrain pipeline with water: params, water map + sampler.
+        self._shore_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT, "buffer": _UNIFORM},
+            {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT,
+             "texture": {"sample_type": wgpu.TextureSampleType.float}},
+            {"binding": 2, "visibility": wgpu.ShaderStage.FRAGMENT,
+             "sampler": {"type": wgpu.SamplerBindingType.filtering}},
+        ])
         self._depth_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": _STAGES, "buffer": _UNIFORM},
             {"binding": 1, "visibility": _STAGES,
@@ -378,20 +481,32 @@ class CityRenderer:
              "texture": {"sample_type": wgpu.TextureSampleType.depth}},
         ])
 
-        # Group 1 of the neon composite.
+        # Group 1 of the neon composite: vibe settings, moon map + sampler.
         self._neon_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT, "buffer": _UNIFORM},
+            {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT,
+             "texture": {"sample_type": wgpu.TextureSampleType.float}},
+            {"binding": 2, "visibility": wgpu.ShaderStage.FRAGMENT,
+             "sampler": {"type": wgpu.SamplerBindingType.filtering}},
         ])
+        # Holds the place of a group that is off while a later one is on.
+        self._empty_layout = d.create_bind_group_layout(entries=[])
+        self._empty_group = d.create_bind_group(layout=self._empty_layout, entries=[])
+        # Group 1 of the stars behind clouds.
+        self._cloud_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": float_tex}])
+        self._moon_sampler = d.create_sampler(
+            mag_filter="linear", min_filter="linear", mipmap_filter="linear")
 
     def _build_pipelines(self) -> None:
         """Create every render pipeline."""
         d = self._device
         terrain = _shader(d, "city_common.wgsl", "city_terrain.wgsl")
         decks = _shader(d, "city_common.wgsl", "city_decks.wgsl")
-        buildings = _shader(d, "city_common.wgsl", "city_buildings.wgsl")
+        buildings = _shader(d, "city_common.wgsl", "city_windows.wgsl", "city_buildings.wgsl")
         decals = _shader(d, "city_common.wgsl", "pool_falloff.wgsl", "city_decals.wgsl")
         sprites = _shader(d, "city_common.wgsl", "city_haze.wgsl", "sprites.wgsl")
-        post = _shader(d, "city_common.wgsl", "pool_falloff.wgsl", "city_post.wgsl")
+        post = _shader(d, "city_common.wgsl", "city_post.wgsl")
 
         surface_targets = [{"format": HDR_FORMAT}, {"format": HDR_FORMAT}]
         tested = {"format": DEPTH_FORMAT, "depth_write_enabled": True,
@@ -400,12 +515,21 @@ class CityRenderer:
         self._terrain_pipeline = self._pipeline(
             [self._uniform_layout, self._terrain_layout], terrain, "vs_terrain", "fs_terrain",
             [], surface_targets, tested, topology=wgpu.PrimitiveTopology.triangle_strip)
+        # A module of its own, so ground without water rounds as it always did.
+        shore = _shader(d, "city_common.wgsl", "city_terrain.wgsl", "city_shore.wgsl")
+        self._shore_pipeline = self._pipeline(
+            [self._uniform_layout, self._terrain_layout, self._shore_layout], shore, "vs_terrain",
+            "fs_terrain_water", [], surface_targets, tested,
+            topology=wgpu.PrimitiveTopology.triangle_strip)
         self._deck_pipeline = self._pipeline(
             [self._uniform_layout], decks, "vs_deck", "fs_deck",
             [_layout(DECK_FLOATS, [3, 3, 4])], surface_targets, tested)
-        self._zone_map_pipeline = self._pipeline(
-            [], terrain, "vs_zone_map", "fs_zone_map", [_layout(ZONE_FLOATS, [2, 3])],
-            [{"format": ZONE_MAP_FORMAT}], None)
+        self._zone_map_pipeline, self._water_map_pipeline = (
+            self._pipeline(
+                [], terrain, "vs_zone_map", "fs_zone_map", [_layout(ZONE_FLOATS, [2, 3])],
+                [{"format": fmt}], None)
+            for fmt in (ZONE_MAP_FORMAT, WATER_MAP_FORMAT)
+        )
         self._roof_pipeline = self._pipeline(
             [self._surface_layout], buildings, "vs_roof", "fs_roof",
             [_layout(ROOF_FLOATS, [3, 3, 2])], surface_targets, tested)
@@ -444,25 +568,37 @@ class CityRenderer:
         self._star_pipeline = self._pipeline(
             [self._uniform_layout], post, "vs_star", "fs_star",
             [_layout(STAR_FLOATS, [3, 3], "instance")], additive, None)
+        self._clouded_star_pipeline = self._pipeline(
+            [self._uniform_layout, self._cloud_layout], post, "vs_star", "fs_star_clouded",
+            [_layout(STAR_FLOATS, [3, 3], "instance")], additive, None)
         hdr = [{"format": HDR_FORMAT}]
         self._blur_x = self._pipeline([self._blur_layout], post, "vs_fullscreen", "fs_blur_x", [], hdr, None)
         self._blur_y = self._pipeline([self._blur_layout], post, "vs_fullscreen", "fs_blur_y", [], hdr, None)
-        self._post_module = post
-        self._composite_pipelines: t.Dict[t.Tuple[str, bool], wgpu.GPURenderPipeline] = {}
+        self._composite_pipelines: t.Dict[
+            t.Tuple[str, bool, bool, t.Tuple[str, ...]], wgpu.GPURenderPipeline] = {}
 
-    def _composite_pipeline(self, fmt: str, is_neon: bool) -> wgpu.GPURenderPipeline:
+    def _composite_pipeline(
+        self, fmt: str, is_neon: bool, has_weather: bool, has_water: bool
+    ) -> wgpu.GPURenderPipeline:
         """A composite pipeline for an output format (created on first use)."""
-        key = (fmt, is_neon)
+        water_files = self._water.composite_files if has_water else ("city_dry.wgsl",)
+        weather_files = self._weather.composite_files if has_weather else ("city_clear.wgsl",)
+        key = (fmt, is_neon, has_weather, water_files)
         if key not in self._composite_pipelines:
-            layouts, module, entry = [self._composite_layout], self._post_module, "fs_composite"
-            if is_neon:
-                layouts.append(self._neon_layout)
-                module = _shader(
-                    self._device, "city_common.wgsl", "pool_falloff.wgsl", "city_post.wgsl",
-                    "city_neon.wgsl")
-                entry = "fs_neon"
+            empty = self._empty_layout
+            layouts = [
+                self._composite_layout,
+                self._neon_layout if is_neon else empty,
+                self._weather.composite_layout if has_weather else empty,
+                self._water.composite_layout if has_water else empty,
+            ]
+            # Each look compiles on its own, so one can't change another's rounding.
+            module = _shader(
+                self._device, "city_common.wgsl", "pool_falloff.wgsl", "city_composite.wgsl",
+                "city_neon.wgsl" if is_neon else "city_plain.wgsl",
+                *weather_files, *water_files)
             self._composite_pipelines[key] = self._pipeline(
-                layouts, module, "vs_fullscreen", entry, [], [{"format": fmt}], None)
+                layouts, module, "vs_composite", "fs_composite", [], [{"format": fmt}], None)
         return self._composite_pipelines[key]
 
     def _pipeline(  # noqa: PLR0913 - one call site per pipeline, all in _build_pipelines
@@ -535,15 +671,60 @@ class CityRenderer:
         )
         return texture.create_view()
 
-    def _render_zone_map(self, zones: ZoneMap) -> wgpu.GPUTextureView:
-        """Render the zone triangles top-down into a new zone color map.
+    def _upload_moon_map(self) -> wgpu.GPUTextureView:
+        """The moon's surface map and its smaller copies as one r8unorm texture."""
+        mips = load_moon_mips()
+        texture = self._device.create_texture(
+            size=(*mips[0].shape, 1), format=wgpu.TextureFormat.r8unorm,
+            mip_level_count=len(mips),
+            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST,
+        )
+        for level, mip in enumerate(mips):
+            width = len(mip)
+            self._device.queue.write_texture(
+                {"texture": texture, "mip_level": level, "origin": (0, 0, 0)},
+                np.ascontiguousarray(mip),
+                {"offset": 0, "bytes_per_row": width, "rows_per_image": width},
+                (width, width, 1),
+            )
+        return texture.create_view()
 
-        Texels no zone covers stay (0, 0, 0, 0), so the terrain shows its plain
+    def _get_neon_group(self) -> wgpu.GPUBindGroup:
+        """The neon composite's own bind group, which loads the moon map on first use."""
+        if self._neon_group is None:
+            self._neon_group = self._device.create_bind_group(
+                layout=self._neon_layout,
+                entries=[
+                    {"binding": 0, "resource": {"buffer": self._neon_uniforms}},
+                    {"binding": 1, "resource": self._upload_moon_map()},
+                    {"binding": 2, "resource": self._moon_sampler},
+                ],
+            )
+        return self._neon_group
+
+    def _create_shore_group(self, water_map: ZoneMap, color: np.ndarray) -> wgpu.GPUBindGroup:
+        """What the terrain needs to mark water: city_shore.wgsl's Shore, and the map."""
+        params = self._device.create_buffer_with_data(
+            data=np.array([*water_map.box, *color, 0.0], dtype=np.float32),
+            usage=wgpu.BufferUsage.UNIFORM)
+        view = self._render_map(water_map, self._water_map_pipeline, WATER_MAP_FORMAT)
+        return self._device.create_bind_group(layout=self._shore_layout, entries=[
+            {"binding": 0, "resource": {"buffer": params}},
+            {"binding": 1, "resource": view},
+            {"binding": 2, "resource": self._zone_sampler},
+        ])
+
+    def _render_map(
+        self, zones: ZoneMap, pipeline: wgpu.GPURenderPipeline, fmt: str
+    ) -> wgpu.GPUTextureView:
+        """Render a map's triangles top-down into a new texture.
+
+        Texels nothing covers stay (0, 0, 0, 0), so the terrain shows its plain
         ground color there.
         """
         width, height = zones.size
         texture = self._device.create_texture(
-            size=(width, height, 1), format=ZONE_MAP_FORMAT,
+            size=(width, height, 1), format=fmt,
             usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING,
         )
         encoder = self._device.create_command_encoder()
@@ -553,7 +734,7 @@ class CityRenderer:
         }])
         buffer, count = self._upload(zones.triangles, wgpu.BufferUsage.VERTEX)
         if count:
-            render_pass.set_pipeline(self._zone_map_pipeline)
+            render_pass.set_pipeline(pipeline)
             render_pass.set_vertex_buffer(0, buffer)
             render_pass.draw(count)
         render_pass.end()
@@ -608,9 +789,12 @@ class CityRenderer:
             },
         )
         rows, cols = self._terrain_grid
-        render_pass.set_pipeline(self._terrain_pipeline)
+        render_pass.set_pipeline(
+            self._terrain_pipeline if self._shore_group is None else self._shore_pipeline)
         render_pass.set_bind_group(0, self._group(self._uniform_layout))
         render_pass.set_bind_group(1, self._terrain_group)
+        if self._shore_group is not None:
+            render_pass.set_bind_group(2, self._shore_group)
         render_pass.draw(2 * cols, rows - 1)
         decks, deck_count = self._geometry["decks"]
         if deck_count:
@@ -621,6 +805,7 @@ class CityRenderer:
         render_pass.set_bind_group(0, self._group(
             self._surface_layout, {"buffer": self._walls},
             {"buffer": self._window_buildings}, {"buffer": self._window_floors},
+            {"buffer": self._window_glow.first_cells}, {"buffer": self._window_glow.cells},
         ))
         roofs, roof_count = self._geometry["roofs"]
         walls, wall_count = self._geometry["walls"]
@@ -644,51 +829,81 @@ class CityRenderer:
             "load_op": "clear", "store_op": "store",
         }], depth_stencil_attachment=depth)
 
-    def _get_decal_pipeline(self, light_buildings: bool) -> wgpu.GPURenderPipeline:
+    def _get_decal_pipeline(self, marks_buildings: bool) -> wgpu.GPURenderPipeline:
         """The pool pipeline for what this frame lights: the plainest that does it all.
 
         Each has its own shader code, so what it doesn't light can't change its
         rounding.
         """
-        if light_buildings:
+        if marks_buildings:
             return self._building_decal_pipeline
         _, deck_count = self._geometry["decks"]
         return self._deck_decal_pipeline if deck_count else self._decal_pipeline
 
     def _decal_pass(
-        self, encoder: wgpu.GPUCommandEncoder, light_buildings: bool, with_cars: bool
+        self, encoder: wgpu.GPUCommandEncoder, marks_buildings: bool,
+        written: t.List[IndirectLights],
     ) -> None:
         """Pools on the ground, raised roads and buildings into the pools target."""
         render_pass = self._additive_pass(encoder, "pools", depth_tested=True)
-        render_pass.set_pipeline(self._get_decal_pipeline(light_buildings))
-        render_pass.set_bind_group(0, self._group(
-            self._decal_layout, self._view("depth"), self._view("albedo"),
-            self._view("windows")))
+        render_pass.set_pipeline(self._get_decal_pipeline(marks_buildings))
+        render_pass.set_bind_group(0, self._get_surface_group())
         render_pass.set_index_buffer(self._decal_box, wgpu.IndexFormat.uint16)
         buffer, count = self._lights["pools"]
         if count:
             render_pass.set_vertex_buffer(0, buffer)
             render_pass.draw_indexed(len(_DECAL_BOX), count)
-        if with_cars:
-            self._cars.draw_pools(render_pass)
+        for lights in written:
+            lights.draw_pools(render_pass)
         render_pass.end()
 
-    def _light_pass(self, encoder: wgpu.GPUCommandEncoder, with_cars: bool) -> None:
-        """Light cores/glows and stars into the lights target."""
+    def _get_depth_group(self) -> wgpu.GPUBindGroup:
+        """The frame's uniforms and the scene's depth."""
+        return self._group(self._depth_layout, self._view("depth"))
+
+    def _get_surface_group(self) -> wgpu.GPUBindGroup:
+        """The frame's uniforms and the surface pass's depth, albedo and windows."""
+        return self._group(
+            self._decal_layout, self._view("depth"), self._view("albedo"), self._view("windows"))
+
+    def _get_scene_group(self) -> wgpu.GPUBindGroup:
+        """The frame's uniforms and everything the composite adds up."""
+        return self._group(
+            self._composite_layout, self._view("albedo"), self._view("pools"),
+            self._view("windows"), self._view("lights"), self._view("depth"))
+
+    def _light_pass(
+        self, encoder: wgpu.GPUCommandEncoder, written: t.List[IndirectLights],
+        clouds: t.Optional[wgpu.GPUTextureView], bolt: t.Optional[BoltDraw],
+    ) -> None:
+        """Light cores/glows, a lightning bolt, and stars into the lights target.
+
+        Args:
+            encoder: The frame's encoder.
+            written: Lights that compute passes wrote.
+            clouds: What the stars are behind, if there is any weather.
+            bolt: A lightning bolt, if one strikes.
+        """
         render_pass = self._additive_pass(encoder, "lights")
         render_pass.set_pipeline(self._sprite_pipeline)
-        render_pass.set_bind_group(0, self._group(self._depth_layout, self._view("depth")))
+        render_pass.set_bind_group(0, self._get_depth_group())
         render_pass.set_bind_group(1, self._haze_group)
         buffer, count = self._lights["sprites"]
         if count:
             render_pass.set_vertex_buffer(0, buffer)
             render_pass.draw(_SPRITE_VERTICES, count)
-        if with_cars:
-            self._cars.draw_sprites(render_pass)
+        for lights in written:
+            lights.draw_sprites(render_pass)
+        if bolt is not None:
+            self._weather.draw_bolt(render_pass, self._get_depth_group(), bolt)
         buffer, count = self._lights["stars"]
         if count:
-            render_pass.set_pipeline(self._star_pipeline)
+            render_pass.set_pipeline(
+                self._star_pipeline if clouds is None else self._clouded_star_pipeline)
             render_pass.set_bind_group(0, self._group(self._uniform_layout))
+            if clouds is not None:
+                render_pass.set_bind_group(1, self._device.create_bind_group(
+                    layout=self._cloud_layout, entries=[{"binding": 0, "resource": clouds}]))
             render_pass.set_vertex_buffer(0, buffer)
             render_pass.draw(6, count)
         render_pass.end()
@@ -709,20 +924,18 @@ class CityRenderer:
 
     def _composite_pass(
         self, encoder: wgpu.GPUCommandEncoder, target: wgpu.GPUTextureView, fmt: str,
-        is_neon: bool,
+        is_neon: bool, has_weather: bool, has_water: bool,
     ) -> None:
         """Grade everything into the output."""
         render_pass = encoder.begin_render_pass(color_attachments=[{
             "view": target, "load_op": "clear", "store_op": "store", "clear_value": (0, 0, 0, 1),
         }])
-        render_pass.set_pipeline(self._composite_pipeline(fmt, is_neon))
-        render_pass.set_bind_group(0, self._group(
-            self._composite_layout, self._view("albedo"), self._view("pools"),
-            self._view("windows"), self._view("lights"), self._view("depth"),
-        ))
-        if is_neon:
-            render_pass.set_bind_group(1, self._device.create_bind_group(
-                layout=self._neon_layout,
-                entries=[{"binding": 0, "resource": {"buffer": self._neon_uniforms}}]))
+        render_pass.set_pipeline(self._composite_pipeline(fmt, is_neon, has_weather, has_water))
+        empty = self._empty_group
+        render_pass.set_bind_group(0, self._get_scene_group())
+        render_pass.set_bind_group(1, self._get_neon_group() if is_neon else empty)
+        render_pass.set_bind_group(
+            2, self._weather.create_composite_group() if has_weather else empty)
+        render_pass.set_bind_group(3, self._water.create_composite_group() if has_water else empty)
         render_pass.draw(3)
         render_pass.end()

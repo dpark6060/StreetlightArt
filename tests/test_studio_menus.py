@@ -4,8 +4,12 @@
 import copy
 from unittest import mock
 
+import pytest
+from imgui_bundle import imgui
+
 from streets_at_night.gpu.studio_menus import WINDOWS_MENU, get_studio_entries
 from streets_at_night.gpu.studio_spec import build_sections
+from streets_at_night.gpu.ui import widgets
 from streets_at_night.gpu.ui.history import EditHistory
 from streets_at_night.gpu.ui.inspector import DICT_GROUPS, GROUP, NO_META, get_inspector_rows
 from streets_at_night.gpu.ui.popouts import build_menu_tree
@@ -39,24 +43,24 @@ def _get_unannotated_paths(obj: object, path: str) -> list[str]:
 
 
 def test_get_studio_entries_one_panel_per_section_plus_inspector_panels(default_scene_config):
-    """Every section, terrain, the skyline, and every window panel is reachable from a menu."""
+    """Every section, terrain, water, five for weather, the skyline, outlines, and every window panel."""
     # Act
     entries = get_studio_entries(default_scene_config)
 
     # Assert
     section_count = len(build_sections(default_scene_config))
     window_count = 1 + len(default_scene_config.windows.styles)
-    assert len(entries) == section_count + 2 + window_count
+    assert len(entries) == section_count + 9 + window_count
     assert len({e.path for e in entries}) == len(entries)
 
 
-def test_get_studio_entries_terrain_under_ground(default_scene_config):
+def test_get_studio_entries_terrain_and_water_under_ground(default_scene_config):
     # Act
     root = build_menu_tree(get_studio_entries(default_scene_config))
 
     # Assert
     assert [e.label for e in root.submenus["Ground"].entries] == [
-        "Ground and road colors", "Terrain",
+        "Ground and road colors", "Terrain", "Water",
     ]
 
 
@@ -66,7 +70,7 @@ def test_get_studio_entries_top_level_menu_order(default_scene_config):
 
     # Assert
     assert list(root.submenus) == [
-        "Streetlights", "Commercial", "Cars", "Buildings", "Ground", "Scene",
+        "Streetlights", "Commercial", "Cars", "Buildings", "Ground", "Scene", "Weather",
     ]
     assert root.entries == []
 
@@ -91,7 +95,9 @@ def test_get_studio_entries_windows_under_buildings(default_scene_config):
         "All buildings", "Residential", "Residential highrise", "Commercial",
         "Commercial highrise",
     ]
-    assert [e.label for e in buildings.entries] == ["Walls and roofs", "Surface", "Skyline"]
+    assert [e.label for e in buildings.entries] == [
+        "Walls and roofs", "Surface", "Skyline", "Outlines and shading",
+    ]
 
 
 def test_get_studio_entries_no_buildings_means_no_buildings_menu(default_scene_config):
@@ -114,8 +120,11 @@ def test_inspector_panel_targets_have_ui_metadata_on_every_field(default_scene_c
     # Act
     missing = _get_unannotated_paths(default_scene_config.terrain, "terrain")
     missing += _get_unannotated_paths(default_scene_config.skyline, "skyline")
-    missing += _get_unannotated_paths(default_scene_config.vaporwave, "vaporwave")
-    missing += _get_unannotated_paths(default_scene_config.cyberpunk, "cyberpunk")
+    missing += _get_unannotated_paths(default_scene_config.relief, "relief")
+    missing += _get_unannotated_paths(default_scene_config.weather, "weather")
+    missing += _get_unannotated_paths(default_scene_config.water, "water")
+    for name, vibe in default_scene_config.vibes.items():
+        missing += _get_unannotated_paths(vibe, f"vibes.{name}")
     missing += _get_unannotated_paths(windows, "windows") + [
         path
         for name, style in windows.styles.items()
@@ -134,7 +143,7 @@ def test_section_panel_returns_work_of_each_edited_field(mock_draw_field, defaul
         if e.path == ("Scene", "Atmosphere")
     )
     edited = {"atmosphere.haze_alpha"}
-    mock_draw_field.side_effect = lambda section, field: field.attr in edited
+    mock_draw_field.side_effect = lambda section, field, vibe_on: field.attr in edited
 
     # Act
     works = entry.draw(default_scene_config)
@@ -236,3 +245,25 @@ def test_every_panel_draws_in_real_imgui_frame(imgui_frame, default_scene_config
 
     # Assert
     assert works == []
+
+
+@pytest.mark.parametrize("vibe_on", [False, True])
+def test_settings_a_vibe_replaces_are_grayed_out_while_it_is_on(
+    imgui_frame, default_scene_config, vibe_on
+):
+    """Both kinds of panel, and only those rows."""
+    # Arrange
+    entries = {e.path: e for e in get_studio_entries(default_scene_config, vibe_on=vibe_on)}
+
+    # Act
+    counts = {}
+    for path in (("Scene", "Atmosphere"), ("Buildings", "Outlines and shading"), ("Scene", "Glow")):
+        with mock.patch.object(
+            widgets.imgui, "begin_disabled", side_effect=imgui.begin_disabled
+        ) as mock_disable:
+            entries[path].draw(default_scene_config)
+        counts[path[1]] = sum(call.args[0] for call in mock_disable.call_args_list)
+
+    # Assert: haze on/off, color and strength and the horizon glow's color; the outline's color
+    expected = (4, 1, 0) if vibe_on else (0, 0, 0)
+    assert tuple(counts.values()) == expected

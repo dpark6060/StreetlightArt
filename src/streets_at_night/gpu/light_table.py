@@ -38,6 +38,7 @@ from ..models.commercial import (
 from ..models.illumination import BeamIllumination
 from ..models.streetlight import STREETLIGHT_CORE_SIZE_M
 from ..models.terrain import Terrain
+from ..models.water import Water
 from ..rendering.color_space import srgb_to_linear
 from ..rendering.illumination_pass import REFERENCE_POLE_HEIGHT_M
 from ..rendering.light_pass import MIN_GLOW_RADIUS_PX
@@ -51,6 +52,7 @@ from .gpu_scene import (
     POOL_PHYSICAL,
     SPRITE_FLOATS,
 )
+from .water_lamps import find_water_heights
 
 # Light kinds.
 STREETLIGHT, PARKING, SIGN, STOREFRONT, CAR_POINT, CAR_CONE, WALL = range(7)
@@ -122,6 +124,8 @@ class LightTable:
         nearby_slope: (N,) steepest slope of the terrain within SLOPE_RADIUS_M of
             each light (rise over run).
         ground_slope: The terrain's steepest slope anywhere.
+        water_z: (N,) height of the water a lamp shows in, NaN for lamps that show in
+            none and for cars; None without water.
     """
 
     kind: np.ndarray
@@ -141,6 +145,7 @@ class LightTable:
     lift: np.ndarray
     nearby_slope: np.ndarray
     ground_slope: float
+    water_z: t.Optional[np.ndarray] = None
 
     def __len__(self) -> int:
         return len(self.kind)
@@ -173,9 +178,38 @@ class LightTable:
         })
 
 
-def drop_cars(table: LightTable) -> LightTable:
-    """The table without any light of a car, for frames that drive them instead."""
-    return table.take((table.kind != CAR_POINT) & (table.kind != CAR_CONE))
+def pick_lights(table: LightTable, with_cars: bool, with_fixed: bool) -> LightTable:
+    """The table without the lights a frame draws in another way.
+
+    Args:
+        table (LightTable): Placed lights.
+        with_cars (bool): Keep the lights of cars.
+        with_fixed (bool): Keep all the others.
+    """
+    is_car = (table.kind == CAR_POINT) | (table.kind == CAR_CONE)
+    return table.take(np.where(is_car, with_cars, with_fixed))
+
+
+def set_light_water(
+    table: LightTable, water: t.Optional[Water], terrain: Terrain, buildings: t.Sequence[t.Any]
+) -> LightTable:
+    """The same lights beside other water.
+
+    Args:
+        table (LightTable): Placed lights.
+        water (Water, optional): Water that reflects.
+        terrain (Terrain): The ground.
+        buildings (Sequence[Building]): What can stand between a lamp and the water.
+
+    Returns:
+        LightTable: A copy with the height of the water each lamp shows in.
+    """
+    if water is None:
+        return dataclasses.replace(table, water_z=None)
+    lamps = np.flatnonzero((table.kind != CAR_POINT) & (table.kind != CAR_CONE))
+    water_z = np.full(len(table), np.nan)
+    water_z[lamps] = find_water_heights(table.xyz[lamps, :2], water, terrain, buildings)
+    return dataclasses.replace(table, water_z=water_z)
 
 
 def _u(value: float, lo: float, hi: float) -> float:
@@ -564,6 +598,7 @@ def evaluate(
     camera: Camera,
     width: int,
     reference_width: t.Optional[int] = None,
+    haze_per_m: float = 0.0,
 ) -> t.Tuple[np.ndarray, np.ndarray]:
     """Pool decal records and sprite instances for the current config.
 
@@ -579,22 +614,46 @@ def evaluate(
         width (int): Output width in pixels (focal length for sprites).
         reference_width (int, optional): Width of the frame whose light level
             the sprites match; None sizes them for ``width`` alone.
+        haze_per_m (float): Extinction of rain and snow, which dims sprites on
+            top of the air. The composite dims pools by it, with the ground.
 
     Returns:
         tuple[np.ndarray, np.ndarray]: ((K, CITY_POOL_FLOATS) pools,
-        (S, SPRITE_FLOATS) sprites), float32.
+        (S, SPRITE_FLOATS) sprites), float32. With water, a sprite's fourth value is
+        its water_z.
     """
     if len(table.runs) == 1:
-        return _evaluate_run(table, config, camera, width, reference_width)
+        return _evaluate_run(table, config, camera, width, reference_width, haze_per_m)
     done = _RUNS.map(
-        lambda run: _evaluate_run(run, config, camera, width, reference_width), table.runs)
+        lambda run: _evaluate_run(run, config, camera, width, reference_width, haze_per_m),
+        table.runs)
     pools, sprites = zip(*done)
     return np.concatenate(pools), np.concatenate(sprites)
 
 
+def get_light_output(
+    table: LightTable, config: SceneConfig, camera: Camera
+) -> t.Tuple[np.ndarray, np.ndarray]:
+    """Where every lamp that lights the ground stands, and how much light it gives.
+
+    Args:
+        table (LightTable): Placed lights.
+        config (SceneConfig): Current config.
+        camera (Camera): Decides whether a car shows head- or taillights.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: (N, 2) places and (N, 3) linear light, without
+        any loss on the way to the camera.
+    """
+    attrs = _attributes(table, config, camera)
+    shining = attrs.model != 0
+    strength = (attrs.brightness * attrs.intensity)[shining]
+    return table.xyz[shining, :2], _linear(attrs.rgb[shining]) * strength[:, None]
+
+
 def _evaluate_run(
     table: LightTable, config: SceneConfig, camera: Camera, width: int,
-    reference_width: t.Optional[int],
+    reference_width: t.Optional[int], haze_per_m: float,
 ) -> t.Tuple[np.ndarray, np.ndarray]:
     """evaluate() for one run of lights."""
     attrs = _attributes(table, config, camera)
@@ -604,6 +663,48 @@ def _evaluate_run(
     effective = attrs.brightness * np.exp(-distance / atmos.falloff_distance)
     linear = _linear(attrs.rgb)
 
+    pools = _pack_pools(table, attrs, pos, linear, effective, atmos)
+
+    effective = effective * np.exp(-distance * haze_per_m)
+    visible = attrs.emits_core & (effective >= atmos.min_brightness_threshold)
+    sized_for = width if reference_width is None else reference_width
+    focal = compute_focal_length(camera, sized_for)
+    d = distance[visible]
+    glow_m = attrs.glow_radius[visible]
+    if atmos.glow_expansion_enabled:
+        glow_m = glow_m * (1.0 + d / atmos.scatter_distance)
+    glow_px = glow_m / d * focal
+    glow_px = np.where(glow_px < MIN_GLOW_RADIUS_PX, 0.0, glow_px)
+    eff = effective[visible]
+    core_px = np.maximum(1.0, attrs.size[visible] / d * focal * eff)
+    sprites = np.zeros((int(visible.sum()), SPRITE_FLOATS), dtype=np.float32)
+    sprites[:, 0:3] = pos[visible]
+    if table.water_z is not None:
+        sprites[:, 3] = table.water_z[visible]
+    sprites[:, 4:7] = linear[visible]
+    sprites[:, 7] = core_px
+    sprites[:, 8] = eff
+    sprites[:, 9] = glow_px
+    sprites[:, 10] = (atmos.glow_max_alpha / 255.0) * eff
+    if reference_width is not None:
+        sprites = _match_reference_frame(sprites, width / reference_width, atmos)
+    return pools, sprites
+
+
+def _pack_pools(  # noqa: PLR0913 - one step of a run's evaluation, split off
+    table: LightTable, attrs: _Attributes, pos: np.ndarray, linear: np.ndarray,
+    effective: np.ndarray, atmos: AtmosphereConfig,
+) -> np.ndarray:
+    """(K, CITY_POOL_FLOATS) pool records of the lights that have one.
+
+    Args:
+        table (LightTable): Placed lights.
+        attrs (_Attributes): Their values from the config.
+        pos (np.ndarray): (N, 3) places above sea level.
+        linear (np.ndarray): (N, 3) linear colors.
+        effective (np.ndarray): (N,) brightness each pool is drawn with.
+        atmos (AtmosphereConfig): Pool brightness.
+    """
     has_pool = attrs.model != 0
     peak = (atmos.illumination_brightness / 255.0) * attrs.intensity * effective
     physical = attrs.model == POOL_PHYSICAL
@@ -628,25 +729,45 @@ def _evaluate_run(
     pools[on_deck, 15] = np.maximum(
         pools[on_deck, 15], DECAL_DECK_MARGIN_M + reach[on_deck] * DECAL_DECK_SLOPE)
     pools[:, 16] = raised
+    return pools
 
-    visible = attrs.emits_core & (effective >= atmos.min_brightness_threshold)
-    sized_for = width if reference_width is None else reference_width
-    focal = compute_focal_length(camera, sized_for)
-    d = distance[visible]
-    glow_m = attrs.glow_radius[visible]
-    if atmos.glow_expansion_enabled:
-        glow_m = glow_m * (1.0 + d / atmos.scatter_distance)
-    glow_px = glow_m / d * focal
-    glow_px = np.where(glow_px < MIN_GLOW_RADIUS_PX, 0.0, glow_px)
-    eff = effective[visible]
-    core_px = np.maximum(1.0, attrs.size[visible] / d * focal * eff)
-    sprites = np.zeros((int(visible.sum()), SPRITE_FLOATS), dtype=np.float32)
-    sprites[:, 0:3] = pos[visible]
-    sprites[:, 4:7] = linear[visible]
-    sprites[:, 7] = core_px
-    sprites[:, 8] = eff
-    sprites[:, 9] = glow_px
-    sprites[:, 10] = (atmos.glow_max_alpha / 255.0) * eff
-    if reference_width is not None:
-        sprites = _match_reference_frame(sprites, width / reference_width, atmos)
-    return pools, sprites
+
+def build_fixed_lights(
+    table: LightTable, config: SceneConfig, camera: Camera
+) -> t.Tuple[np.ndarray, np.ndarray]:
+    """What ``evaluate`` works out about lights before it needs to know the camera.
+
+    Args:
+        table (LightTable): Placed lights without cars, whose lights turn with the camera.
+        config (SceneConfig): Current config.
+        camera (Camera): Any camera.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: (K, CITY_POOL_FLOATS) pools as bright as from
+        nearby, and (S, SPRITE_FLOATS) lamps (Lamp in city_fixed_lights.wgsl), float32.
+    """
+    pools, lamps = zip(*_RUNS.map(
+        lambda run: _build_fixed_run(run, config, camera), table.runs))
+    return np.concatenate(pools), np.concatenate(lamps)
+
+
+def _build_fixed_run(
+    table: LightTable, config: SceneConfig, camera: Camera
+) -> t.Tuple[np.ndarray, np.ndarray]:
+    """build_fixed_lights() for one run of lights."""
+    attrs = _attributes(table, config, camera)
+    pos = np.c_[table.xyz[:, :2], table.ground_z + attrs.z]
+    linear = _linear(attrs.rgb)
+    pools = _pack_pools(table, attrs, pos, linear, attrs.brightness, config.atmosphere)
+
+    shining = attrs.emits_core
+    lamps = np.zeros((int(shining.sum()), SPRITE_FLOATS), dtype=np.float32)
+    lamps[:, 0:3] = pos[shining]
+    lamps[:, 4:7] = linear[shining]
+    lamps[:, 7] = attrs.brightness[shining]
+    lamps[:, 8] = attrs.size[shining]
+    lamps[:, 9] = attrs.glow_radius[shining]
+    if table.water_z is not None:
+        lamps[:, 3] = np.nan_to_num(table.water_z[shining])
+        lamps[:, 10] = ~np.isnan(table.water_z[shining])
+    return pools, lamps

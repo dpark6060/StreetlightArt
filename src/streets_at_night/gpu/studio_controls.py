@@ -17,12 +17,13 @@ from .studio_spec import Field, Section, get_value, set_value
 from .ui.widgets import draw_widget
 
 
-def draw_field(section: Section, field: Field) -> bool:
+def draw_field(section: Section, field: Field, vibe_on: bool = False) -> bool:
     """Draw one field's control and apply edits to every target.
 
     Args:
         section (Section): Section owning the targets.
         field (Field): Field to draw.
+        vibe_on (bool): Gray it out if it does nothing while a vibe is on.
 
     Returns:
         bool: True if the value changed this frame.
@@ -37,7 +38,7 @@ def draw_field(section: Section, field: Field) -> bool:
     meta = _get_meta(field, values, mixed)
 
     imgui.push_id(f"{section.title}.{field.attr}")
-    changed, new = draw_widget(field.control, label, widget_value, meta)
+    changed, new = draw_widget(field.control, label, widget_value, meta, vibe_on)
     imgui.pop_id()
 
     if changed:
@@ -118,7 +119,7 @@ def _get_meta(field: Field, values: t.List[t.Any], mixed: bool) -> UiMeta:
         )
     return UiMeta(
         field.label, tooltip, field.lo, field.hi, field.work, field.unit, field.fmt,
-        field.control, field.options,
+        field.control, field.options, field.vibe_note,
     )
 
 

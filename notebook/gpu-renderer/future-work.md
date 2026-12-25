@@ -73,13 +73,51 @@ can be fixed with config alone.
   cover water (about 0.5% of Rochester's grid, the far north edge, down to
   -154 m).
 
+## Weather limitations
+
+- Clouds cast no shadow, and moonlight on them has a fixed direction.
+- Rain and snow fall through roofs and bridges: a drop is hidden only by what is
+  in front of it.
+- Snow cover is even; it doesn't build up over time or melt under lamps.
+- The CPU renderer, `preview` and `animate` ignore `[weather]`.
+
+## Water limitations
+
+- Lightning bolts, stars and moving cars don't show in water, nor do buildings
+  outside the picture.
+- Clouds in water are one look at their thickness in four directions, not the steps the
+  sky gets, so their shapes match the sky's only roughly.
+- Rivers that OpenStreetMap maps only as a line stay dry, and the sea ends 10 km
+  outside the map's bounds.
+- New York close up shows a thin black line near a pier's edge.
+- **The full mirror is too dim.** Many of its rays hit the water they start from
+  (`is_hit` in `city_mirror.wgsl` compares a ray with the depth at a pixel's middle).
+  In `test_water_gpu.py`'s scene a block's reflection has 17.5 levels; with hits on
+  water ignored it has 39.6, and at 192 or 768 steps it is within 25% of the flipped
+  mirror's 49.6. Fixing it changes every export with water, and `water.buildings` was
+  tuned by eye with the bug in. The fast mirror shares `find_hit`, so it is as dim.
+- At 8K the full mirror about doubles the frame.
+- The CPU renderer, `preview` and `animate` ignore `[water]`.
+
+## Making moving frames faster
+
+From two Fable reviews on 2026-12-24 ([decisions](decisions.md)). The gains are its
+estimates; none of these was tried.
+
+1. **`city_frame.get_nearest_building_m`** measures every building each time the
+   camera moves: about 3 ms in Seattle, under 1 with a coarse grid.
+2. **Draw pools at half size** in low views.
+3. **Leave out geometry outside the view** by grid cell: 2 to 3 ms.
+4. **Skip the two window blur passes** when their reach is 0: 0.9 ms.
+5. **Startup** (15 s for New York): cache the built light and geometry arrays.
+
 ## Other limitations
 
 - The ground disc is baked for the config camera, so far-orbited views in Studio
   can look off.
 - Moving cars don't turn, stop or change lanes; a lane moves as a block.
-- Camera moves re-run the light evaluation (about 40 ms), about 20 fps while
-  dragging.
+- Without View > Faster while moving, camera moves re-run the light evaluation in
+  numpy (18 ms in Seattle). With it, parked cars still do.
 - Lights in `tune` only illuminate the ground; its walls, cars and people are unlit
   by pools (plan-05 §7). Window glow is a bloom approximation.
 - No heat haze or animation on the GPU path (plan-06 §1).

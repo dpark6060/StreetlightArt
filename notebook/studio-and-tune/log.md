@@ -2,6 +2,16 @@
 
 ## 2026-12-24
 
+* **Update** (uncommitted): View > While moving > Sharpness, 1 by default, session only: sharpens the enlarged picture ([decisions](../gpu-renderer/decisions.md)). Tests: `test_live_picture.py`, `test_studio_app.py`.
+* **Update** (uncommitted): View > While moving > Flipped brightness, 0.7 by default, session only ([decisions](../gpu-renderer/decisions.md)). Tests: `test_studio_app.py`, `test_live_picture.py`, `test_water_frame.py`.
+* **Update** (uncommitted): View > Faster while moving and View > While moving (session only, off by default; `gpu/live_picture.py`, [decisions](../gpu-renderer/decisions.md)) replace the Fast buildings checkbox. Studio keeps the last picture while nothing changes. Tests: `test_studio_app.py`, `test_live_picture.py`.
+* **Update** (uncommitted): Ground > Water has a Fast buildings checkbox.
+* **Creation** (uncommitted): Ground > Water and View > Moving water (off by default, session only). The status bar says when the water's outlines couldn't be downloaded. Tests: `test_studio_app.py`, `test_studio_menus.py`.
+* **Creation** (uncommitted): Weather menu and View > Moving weather (on by default, session only). `gpu/live_weather.LiveWeather` runs the clock, the storm and the thunder (`gpu/thunder_player.py`; sounds synthesized by `tools/write_thunder.py`). New work tag MOTION, for settings that only act on movement or sound. Tests: `test_studio_app.py`, `test_live_weather.py`, `test_thunder_player.py`.
+* **Update** (uncommitted): Settings a vibe replaces are grayed out while one is on, and their tooltips say where the vibe's own are (`vibe_note` in `UiMeta` and `Field`). A vibe's panel lost Building outlines; the outline color is in its Light filter. Tests: `test_studio_menus.py`, `test_look_settings.py`.
+* **Update** (uncommitted): Every vibe is a `Vibe` in `config/vibes.py` ([decisions](decisions.md)) and has a Night switch. `SongPlayer` moved to `gpu/song_player.py`. Tests: `test_vibes.py`, `test_song_player.py`, `test_studio_app.py`.
+* **Update** (uncommitted): Studio's camera comes down to 6 ft and tilts freely, up to the sky too ([decisions](decisions.md)); the Camera panel shows meters from the ground beside the altitude. Tests: `test_orbit_camera.py`, `test_camera_panel.py`.
+* **Update** (uncommitted): Progress bars in the status bar for background work (`draw_progress` in `gpu/ui/widgets.py`). `Skyline.load_models` and `load_lidar` take an `on_progress` callback; `SkylineLoader.progress` holds the current step and `error` a failure (they replace `status`). Not covered: Export and startup, which block the window. Tests: `test_skyline.py`, `test_studio_app.py`, `test_ui_widgets.py`.
 * **Update** (uncommitted): Buildings > Skyline has Only taller than. Changing it rebuilds from what is already loaded.
 
 ## 2026-12-23

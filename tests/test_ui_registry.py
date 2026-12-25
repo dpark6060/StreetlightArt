@@ -27,7 +27,7 @@ def test_inspector_entry_draws_inspector_over_live_target(mock_draw, default_sce
     works = entry.draw(default_scene_config)
 
     # Assert
-    mock_draw.assert_called_once_with(default_scene_config.windows, "Menu/Windows")
+    mock_draw.assert_called_once_with(default_scene_config.windows, "Menu/Windows", False)
     assert works == mock_draw.return_value
 
 

@@ -244,7 +244,7 @@ fn fs_decal_decks(in: DecalOut) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color_peak.rgb * value, 1.0);
 }
 
-// While buildings catch light (reflectance above 0), with or without raised roads.
+// While buildings write their surface, with or without raised roads.
 @fragment
 fn fs_decal_buildings(in: DecalOut) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.clip.xy);

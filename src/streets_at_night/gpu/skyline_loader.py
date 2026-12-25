@@ -1,5 +1,7 @@
 """Load real buildings in the background, wherever Studio's view is centered."""
 
+import dataclasses
+import functools
 import threading
 import time
 import typing as t
@@ -22,12 +24,21 @@ _MOVE_SHARE: float = 0.25
 _PUBLISH_EVERY_S: float = 15.0
 
 
+@dataclasses.dataclass(frozen=True)
+class LoadProgress:
+    """How far a step of a load is; ``total`` is 0 while that isn't known."""
+
+    label: str
+    done: int = 0
+    total: int = 0
+
+
 class SkylineLoader:
     """Keeps a Skyline loaded around a moving point, one background load at a time.
 
     A load has three steps: the 3D models, then landmarks mapped in parts on OSM,
-    then lidar for the buildings both lack. What has arrived is handed over along the way, and a load whose point
-    was left behind gives way to the next one.
+    then lidar for the buildings both lack. What has arrived is handed over along
+    the way, and a load whose point was left behind gives way to the next one.
     """
 
     def __init__(self, scene: t.Any, config: SceneConfig, cache_dir: Path) -> None:
@@ -47,7 +58,13 @@ class SkylineLoader:
         self._arrived: t.Optional[Skyline] = None  # a snapshot of what is loaded
         self._told: t.Optional[Skyline] = None     # what follow() last reported
         self._is_outdated = False
-        self.status = ""
+        self._progress: t.Optional[LoadProgress] = None
+        self.error = ""  # why the last load failed
+
+    @property
+    def progress(self) -> t.Optional[LoadProgress]:
+        """The step being loaded; None when idle or while the skyline is off."""
+        return self._progress if self._config.skyline.enabled else None
 
     def follow(self, center: np.ndarray) -> bool:
         """Start loading around a point if it is far enough from the last one.
@@ -95,27 +112,37 @@ class SkylineLoader:
 
     def _load(self, center: np.ndarray, radius_m: float, lidar: bool) -> None:
         """Load around a point (runs on its own thread)."""
+        self.error = ""
         try:
-            self.status = "Loading 3D buildings..."
+            self._tell("Loading 3D buildings")
             if self._skyline is None:
                 transformer = create_transformer(*compute_origin(self._config))
                 self._skyline = Skyline(self._scene.buildings, transformer, self._cache_dir)
-            if self._skyline.load_models(center, radius_m):
+            if self._skyline.load_models(
+                center, radius_m, functools.partial(self._tell, "Loading 3D buildings")
+            ):
                 self._publish()
+            self._tell("Loading landmarks")
             if _add_parts(self._skyline, self._config, self._cache_dir):
                 self._publish()
             if lidar:
-                self.status = "Measuring buildings from lidar..."
+                self._tell("Measuring buildings from lidar")
                 self._measure(center, radius_m)
-            self.status = ""
         except Exception as exc:  # noqa: BLE001 - shown in the status bar
-            self.status = f"3D buildings failed: {exc}"
+            self.error = f"3D buildings failed: {exc}"
+        finally:
+            self._progress = None
+
+    def _tell(self, label: str, done: int = 0, total: int = 0) -> None:
+        """Set the progress that the status bar shows."""
+        self._progress = LoadProgress(label, done, total)
 
     def _measure(self, center: np.ndarray, radius_m: float) -> None:
         """Shape buildings from lidar until done or the view has moved on."""
         is_unseen = False
         last = time.monotonic()
-        for changed in self._skyline.load_lidar(center, radius_m):
+        tell = functools.partial(self._tell, "Measuring buildings from lidar")
+        for changed in self._skyline.load_lidar(center, radius_m, tell):
             is_unseen |= changed
             if is_unseen and time.monotonic() - last > _PUBLISH_EVERY_S:
                 self._publish()

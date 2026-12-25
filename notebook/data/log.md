@@ -2,6 +2,7 @@
 
 ## 2026-12-24
 
+* **Creation** (uncommitted): `osm_loader.load_water`, `data/water_shapes.py` and `models/water.py`: outlines of the sea, lakes and rivers, and the ground leveled under the sea and lakes. OSM has no sea polygon, so the sea is the map pieces on the water side of the coastline. At the user's request only large water counts: connected stretches of 0.25 km² and up, which keeps city reservoirs and drops ponds. Pieces are joined before measuring, because OSM cuts rivers into many. `scene_loader.load_ground` returns the terrain and the water together. Tests: `test_water_shapes.py`, `test_water.py`, `test_osm_loader.py`, `test_scene_loader.py`.
 * **Creation** (uncommitted): `osm_loader.load_building_parts`: OSM `building:part` outlines with height and roof tags, one download per place. Seattle has 2,111. Tests: `test_osm_loader.py`.
 * **Fix** (uncommitted): `elevation_loader.repair` fixes bad pixels in the Terrarium tiles ([decisions](decisions.md)) and the loader logs how many, plus ground that still looks wrong. Pixels changed: Seattle 1,255 (down to -14,493 m, up to 414 m by the water), Los Angeles 969, San Bernardino 49, Rochester 32. Grid version 3: cached grids are resampled from the cached tiles. Tests: `test_elevation_loader.py`.
 

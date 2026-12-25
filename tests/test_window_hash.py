@@ -19,7 +19,7 @@ except Exception:  # noqa: BLE001 — any adapter failure means no GPU here
     _DEVICE = None
 
 _WGSL = (
-    Path(__file__).parent.parent / "src/streets_at_night/gpu/shaders/city_buildings.wgsl"
+    Path(__file__).parent.parent / "src/streets_at_night/gpu/shaders/city_windows.wgsl"
 ).read_text()
 
 # Keys covering zero, the per-building/per-run sentinels, and large seeds.
@@ -77,7 +77,7 @@ def test_rand01_spread_is_roughly_uniform():
 
 
 def _get_wgsl_hash_functions() -> str:
-    """The pcg and rand01 functions, cut from the wall shader.
+    """The pcg and rand01 functions, cut from the windows' shader.
 
     Returns:
         str: WGSL source of the two functions.

@@ -5,7 +5,7 @@ style, its picked window size and spacing, its slice of the style's colors) or
 by a whole floor (its run's color and lit probability) is decided here, once
 per config edit, in numpy. Only the per-window draws (lit, color jitter,
 brightness) happen per window: ``get_window_draws`` on the CPU and
-``cell_emission`` in ``gpu/shaders/city_buildings.wgsl``, from the same hash.
+``cell_emission`` in ``gpu/shaders/city_windows.wgsl``, from the same hash.
 
 Rows are a property of the building (same on every wall), so a floor run wraps
 the whole building. Columns depend on wall length and are worked out per wall

@@ -6,6 +6,7 @@ writes replaced, so key presses go through ImGui the way they do on screen.
 """
 
 import copy
+import time
 import typing as t
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,12 +18,16 @@ from imgui_bundle import imgui
 
 from streets_at_night.camera.camera import Camera
 from streets_at_night.config.ui_meta import GEOMETRY, LIGHTS
-from streets_at_night.gpu.skyline_loader import SkylineLoader
+from streets_at_night.config.vibes import CYBERPUNK, VAPORWAVE, VIBES, Vibe
+from streets_at_night.gpu.orbit_camera import MIN_HEIGHT_M
+from streets_at_night.gpu.skyline_loader import LoadProgress, SkylineLoader
 from streets_at_night.gpu.studio_app import StudioApp
 from streets_at_night.gpu.ui.popouts import PopoutManager
-from streets_at_night.gpu.vibes import SONG_PATHS
+from streets_at_night.gpu.water_frame import MirrorKind
 from streets_at_night.models.terrain import Terrain
 from streets_at_night.scene.traffic import get_speeds
+from streets_at_night.scene.weather_motion import WeatherMotion
+from streets_at_night.scene_loader import Ground
 
 _MODULE = "streets_at_night.gpu.studio_app"
 # Physical size of the stand-in window.
@@ -55,10 +60,10 @@ def mock_save_file():
 
 
 @pytest.fixture
-def mock_load_terrain():
-    """Patch the terrain load; the ground is flat unless a test sets another."""
-    with mock.patch(f"{_MODULE}.load_terrain", autospec=True) as mock_function:
-        mock_function.return_value = Terrain.flat((-5000.0, -5000.0), 10000.0)
+def mock_load_ground():
+    """Patch the ground's load; it is flat and dry unless a test sets another."""
+    with mock.patch(f"{_MODULE}.load_ground", autospec=True) as mock_function:
+        mock_function.return_value = Ground(Terrain.flat((-5000.0, -5000.0), 10000.0), None)
         yield mock_function
 
 
@@ -71,9 +76,18 @@ def mock_song():
 
 
 @pytest.fixture
+def mock_weather():
+    """Patch the weather's clock and thunder."""
+    with mock.patch(f"{_MODULE}.LiveWeather", autospec=True) as mock_class:
+        mock_class.return_value.problem = ""
+        mock_class.return_value.motion = WeatherMotion(seconds=5.0)
+        yield mock_class.return_value
+
+
+@pytest.fixture
 def build_app(
     press_command_key, default_scene_config, tmp_path, monkeypatch, mock_view,
-    mock_write_config, mock_save_file, mock_load_terrain, mock_song,
+    mock_write_config, mock_save_file, mock_load_ground, mock_song, mock_weather,
 ) -> t.Callable[[Path | None], StudioApp]:
     """A function that builds a Studio app with no window or GPU, exporting at "low".
 
@@ -192,22 +206,23 @@ def _click_view_item(app: StudioApp, label: str) -> None:
     with mock.patch(f"{_MODULE}.imgui", autospec=True) as mock_imgui:
         mock_imgui.begin_menu.return_value = True
         mock_imgui.menu_item_simple.side_effect = click
+        mock_imgui.slider_float.side_effect = lambda label, value, *_: (False, value)
         app._draw_view_menu([])
 
 
-def _click_vibe_switch(app: StudioApp, name: str = "cyberpunk") -> None:
+def _click_vibe_switch(app: StudioApp, vibe: Vibe = CYBERPUNK) -> None:
     """Draw a vibe's panel with its On switch clicked.
 
     Args:
         app: The app under test.
-        name: The vibe.
+        vibe: The vibe.
     """
     with (
         mock.patch(f"{_MODULE}.imgui", autospec=True) as mock_imgui,
         mock.patch(f"{_MODULE}.draw_inspector", autospec=True, return_value=[]),
     ):
         mock_imgui.checkbox.return_value = (True, True)
-        app._draw_vibe_panel(name, app._config)
+        app._draw_vibe_panel(vibe, app._config)
 
 
 def test_draw_ui_menus_show_shortcut_beside_each_file_and_edit_item(app):
@@ -293,8 +308,9 @@ def test_draw_ui_cmd_shift_s_while_dialog_open_opens_no_second_dialog(
 
 
 def test_draw_ui_cmd_e_exports_current_view_at_quality_preset_size(
-    app, press_command_key, mock_view, default_scene_config, tmp_path
+    app, press_command_key, mock_view, mock_weather, default_scene_config, tmp_path
 ):
+    """The weather is as far along as it is on screen."""
     # Arrange
     preset = default_scene_config.quality_presets["low"]
     _run_frame(app)
@@ -305,7 +321,8 @@ def test_draw_ui_cmd_e_exports_current_view_at_quality_preset_size(
 
     # Assert
     mock_view.render_image.assert_called_once_with(
-        mock.ANY, (preset.width, preset.height), vibe=None
+        mock.ANY, (preset.width, preset.height), vibe=None, motion=mock_weather.motion,
+        water_time=0.0, patch_m=0.0,
     )
     assert len(list((tmp_path / "output").glob("*_studio_*.png"))) == 1
 
@@ -379,11 +396,11 @@ def test_draw_frame_opens_at_config_camera_on_flat_ground(app, mock_view):
 
 
 def test_draw_frame_opens_above_hill_over_config_camera(
-    build_app, mock_load_terrain, mock_view, ridge_terrain
+    build_app, mock_load_ground, mock_view, ridge_terrain
 ):
     """The ridge is 300 m high at the camera, which leaves it no room at 300 m."""
     # Arrange
-    mock_load_terrain.return_value = ridge_terrain
+    mock_load_ground.return_value = Ground(ridge_terrain, None)
     app = build_app(None)
 
     # Act
@@ -391,14 +408,14 @@ def test_draw_frame_opens_above_hill_over_config_camera(
 
     # Assert — lifted by the near plane distance
     camera = mock_view.draw.call_args.args[0]
-    np.testing.assert_allclose(camera.position, [0.0, -500.0, 301.0], atol=1e-6)
+    np.testing.assert_allclose(camera.position, [0.0, -500.0, 300.0 + MIN_HEIGHT_M], atol=1e-6)
 
 
 def test_finish_job_rebuilt_terrain_lifts_eye_above_new_hill(app, mock_view, ridge_terrain):
     """Turning terrain on while Studio runs raises the ground past the eye."""
     # Arrange
     job = SimpleNamespace(
-        kind=GEOMETRY, error=None, result=SimpleNamespace(terrain=ridge_terrain)
+        kind=GEOMETRY, error=None, result=SimpleNamespace(terrain=ridge_terrain, water=None)
     )
 
     # Act
@@ -407,16 +424,18 @@ def test_finish_job_rebuilt_terrain_lifts_eye_above_new_hill(app, mock_view, rid
 
     # Assert
     mock_view.set_geometry.assert_called_once_with(job.result)
-    assert mock_view.draw.call_args.args[0].position[2] == pytest.approx(301.0)
+    assert mock_view.draw.call_args.args[0].position[2] == pytest.approx(300.0 + MIN_HEIGHT_M)
 
 
-def test_draw_frame_by_default_draws_lights_sized_for_the_window(app, mock_view):
+def test_draw_frame_by_default_draws_lights_sized_for_the_window(app, mock_view, mock_weather):
     """With the toggle off the live view is drawn as it always was."""
     # Act
     app._draw_frame()
 
     # Assert
-    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, None, None, None, None)
+    mock_view.draw.assert_called_once_with(
+        mock.ANY, mock.ANY, _WINDOW, False, None, None, None, None,
+        mock_weather.advance.return_value, 0.0, MirrorKind.FULL, False, 1.0, 0.0)
 
 
 def test_draw_frame_with_match_export_picked_draws_at_export_brightness(
@@ -432,8 +451,8 @@ def test_draw_frame_with_match_export_picked_draws_at_export_brightness(
     # Assert
     export_width = default_scene_config.quality_presets["low"].width
     mock_view.draw.assert_called_once_with(
-        mock.ANY, mock.ANY, _WINDOW, False, export_width, None, None, None
-    )
+        mock.ANY, mock.ANY, _WINDOW, False, export_width, None, None, None, mock.ANY, 0.0,
+        MirrorKind.FULL, False, 1.0, 0.0)
 
 
 def test_draw_frame_with_match_export_picked_twice_is_off_again(app, mock_view):
@@ -445,7 +464,94 @@ def test_draw_frame_with_match_export_picked_twice_is_off_again(app, mock_view):
     app._draw_frame()
 
     # Assert
-    mock_view.draw.assert_called_once_with(mock.ANY, mock.ANY, _WINDOW, False, None, None, None, None)
+    mock_view.draw.assert_called_once_with(
+        mock.ANY, mock.ANY, _WINDOW, False, None, None, None, None, mock.ANY, 0.0,
+        MirrorKind.FULL, False, 1.0, 0.0)
+
+
+def test_draw_frame_keeps_the_picture_until_something_changes(app, mock_view, default_scene_config):
+    # Act: nothing changes, then a setting, then the camera, each for two frames
+    counts = []
+    for change in (
+        lambda: None, lambda: _edit_exposure(app, default_scene_config, 1.0),
+        lambda: app._orbit.rotate(10.0, 0.0),
+    ):
+        change()
+        app._draw_frame()
+        app._draw_frame()
+        counts.append(mock_view.draw.call_count)
+
+    # Assert
+    assert counts == [1, 2, 3]
+
+
+def test_draw_frame_moving_water_with_water_off_keeps_the_picture(
+    app, mock_view, default_scene_config
+):
+    # Arrange
+    default_scene_config.water.enabled = True
+    _click_view_item(app, "Moving water")
+    default_scene_config.water.enabled = False
+
+    # Act
+    app._draw_frame()
+    app._draw_frame()
+
+    # Assert
+    mock_view.draw.assert_called_once()
+
+
+def test_faster_while_moving_draws_less_until_the_camera_rests(app, mock_view):
+    # Arrange
+    app._view_quality = 1
+    _click_view_item(app, "Faster while moving")
+    _click_view_item(app, "Flipped")
+
+    # Act
+    app._draw_frame()
+    with mock.patch(
+        "streets_at_night.gpu.live_picture.time.perf_counter", return_value=time.perf_counter() + 9.0
+    ):
+        app._draw_frame()
+
+    # Assert: smaller, as bright as at full size, then the picture as it always was
+    moving, still = [call.args for call in mock_view.draw.call_args_list]
+    assert moving[2:5] == ((1200, 675), False, 1600)
+    assert moving[10:] == (MirrorKind.FLIPPED, True, 0.7, 0.0)
+    assert still[2:5] == (_WINDOW, True, None)
+    assert still[10:] == (MirrorKind.FULL, False, 1.0, 0.0)
+
+
+def test_moving_slider_shows_itself_on_a_still_picture(app, mock_view):
+    # Arrange: at rest
+    _click_view_item(app, "Faster while moving")
+    _click_view_item(app, "Flipped")
+    app._draw_frame()
+    later = time.perf_counter() + 9.0
+    with mock.patch(
+        "streets_at_night.gpu.live_picture.time.perf_counter", return_value=later
+    ):
+        app._draw_frame()
+
+        # Act
+        with mock.patch(f"{_MODULE}.imgui", autospec=True) as mock_imgui:
+            mock_imgui.slider_float.return_value = (True, 0.4)
+            app._draw_moving_slider("flipped_brightness", "Brightness", "", (0.1, 1.5))
+        app._draw_frame()
+
+    # Assert
+    assert mock_view.draw.call_args.args[10:] == (MirrorKind.FLIPPED, True, 0.4, 0.0)
+
+
+def test_faster_while_moving_leaves_export_as_it_is(app, mock_view):
+    # Act
+    app._export()
+    _click_view_item(app, "Faster while moving")
+    app._export()
+
+    # Assert
+    before, after = mock_view.render_image.call_args_list
+    assert before.args[1:] == after.args[1:] and before.kwargs == after.kwargs
 
 
 def test_match_export_toggle_is_not_a_config_change_or_an_undo_step(
@@ -524,6 +630,63 @@ def test_moving_cars_picked_twice_parks_them_again(app, mock_view):
     assert mock_view.draw.call_args.args[6] is None
 
 
+def test_moving_weather_switched_off_holds_it_still_with_the_exports_strike(
+    app, mock_view, mock_weather, default_scene_config
+):
+    # Arrange
+    default_scene_config.weather.rain.enabled = True
+    _click_view_item(app, "Moving weather")
+
+    # Act
+    app._draw_frame()
+
+    # Assert
+    mock_view.get_still_weather.assert_called_once_with(mock_weather.motion)
+    assert mock_view.draw.call_args.args[8] is mock_view.get_still_weather.return_value
+    mock_weather.advance.assert_not_called()
+    mock_weather.stop.assert_called_once_with()
+
+
+def test_moving_water_runs_at_its_speed_and_stays_where_it_is_stopped(app, default_scene_config):
+    # Arrange
+    default_scene_config.water.enabled = True
+    default_scene_config.water.speed = 2.0
+    default_scene_config.water.patch_speed = 5.0
+
+    # Act: on at 10 s, off at 13 s
+    with mock.patch(f"{_MODULE}.time.perf_counter", side_effect=[10.0, 13.0, 13.0]):
+        _click_view_item(app, "Moving water")
+        app._move_water()
+        _click_view_item(app, "Moving water")
+    app._move_water()
+
+    # Assert: the patches at their own speed
+    assert app._water_time == pytest.approx(6.0)
+    assert app._patch_m == pytest.approx(15.0)
+
+
+def test_water_that_could_not_be_downloaded_says_so(build_app, default_scene_config):
+    # Arrange
+    default_scene_config.water.enabled = True
+
+    # Act
+    app = build_app(None)
+
+    # Assert
+    assert "water's outlines" in app._status
+
+
+def test_thunder_that_cannot_play_says_why(app, mock_weather):
+    # Arrange
+    mock_weather.problem = "no thunder: no device"
+
+    # Act
+    app._draw_frame()
+
+    # Assert
+    assert app._status == "no thunder: no device"
+
+
 def test_cyberpunk_switched_on_changes_the_view_and_export_and_plays_the_song(
     app, mock_view, mock_song
 ):
@@ -535,9 +698,9 @@ def test_cyberpunk_switched_on_changes_the_view_and_export_and_plays_the_song(
     app._export()
 
     # Assert
-    assert mock_view.draw.call_args.args[7] is app._config.cyberpunk
-    assert mock_view.render_image.call_args.kwargs["vibe"] is app._config.cyberpunk
-    mock_song.start.assert_called_once_with(SONG_PATHS["cyberpunk"])
+    assert mock_view.draw.call_args.args[7] is app._config.vibes["cyberpunk"]
+    assert mock_view.render_image.call_args.kwargs["vibe"] is app._config.vibes["cyberpunk"]
+    mock_song.start.assert_called_once_with(CYBERPUNK.song)
     mock_song.stop.assert_not_called()
 
 
@@ -562,21 +725,21 @@ def test_cyberpunk_without_the_song_still_shows_and_says_why(app, mock_song):
     _click_vibe_switch(app)
 
     # Assert
-    assert app._get_vibe() is app._config.cyberpunk
+    assert app._get_vibe_config() is app._config.vibes["cyberpunk"]
     assert "no song at x.mp3" in app._status
 
 
 def test_one_vibe_replaces_the_other(app, mock_song):
     # Arrange
-    _click_vibe_switch(app, "vaporwave")
+    _click_vibe_switch(app, VAPORWAVE)
 
     # Act
-    _click_vibe_switch(app, "cyberpunk")
+    _click_vibe_switch(app, CYBERPUNK)
 
     # Assert
-    assert app._get_vibe() is app._config.cyberpunk
+    assert app._get_vibe_config() is app._config.vibes["cyberpunk"]
     assert mock_song.start.call_args_list == [
-        mock.call(SONG_PATHS["vaporwave"]), mock.call(SONG_PATHS["cyberpunk"])]
+        mock.call(VAPORWAVE.song), mock.call(CYBERPUNK.song)]
 
 
 def test_view_menu_vibe_opens_the_panels(app, default_scene_config):
@@ -593,15 +756,18 @@ def test_view_menu_vibe_opens_the_panels(app, default_scene_config):
 
     # Assert
     mock_imgui.begin_menu.assert_called_once_with("Vibe")
-    assert set(app._popouts._open) == {("Vibe", "Vaporwave"), ("Vibe", "Cyberpunk")}
-    assert app._get_vibe() is None
+    assert set(app._popouts._open) == {("Vibe", vibe.label) for vibe in VIBES}
+    assert app._get_vibe_config() is None
 
 
-@pytest.mark.parametrize("index, name", [(0, "vaporwave"), (1, "cyberpunk")])
-def test_vibe_panel_revert_puts_its_settings_back(app, default_scene_config, index, name):
+@pytest.mark.parametrize("index", range(len(VIBES)))
+def test_vibe_panel_revert_puts_its_settings_back(app, default_scene_config, index):
+    """The Night switch is reverted with the settings."""
     # Arrange
     saved = copy.deepcopy(default_scene_config)
-    getattr(default_scene_config, name).sun.side_deg = 40.0
+    config = default_scene_config.vibes[VIBES[index].name]
+    config.is_night = not config.is_night
+    config.night.moon.phase = 0.9
 
     # Act
     app._get_vibe_entries()[index].revert(default_scene_config, saved)
@@ -613,7 +779,7 @@ def test_vibe_panel_revert_puts_its_settings_back(app, default_scene_config, ind
 def test_skyline_news_rebuilds_the_geometry_with_the_real_buildings(app, default_scene_config):
     # Arrange
     real = [object()]
-    app._skyline = mock.create_autospec(SkylineLoader, instance=True, status="")
+    app._skyline = mock.create_autospec(SkylineLoader, instance=True, progress=None, error="")
     app._skyline.follow.return_value = True
     app._skyline.get_buildings.return_value = real
 
@@ -627,10 +793,27 @@ def test_skyline_news_rebuilds_the_geometry_with_the_real_buildings(app, default
     np.testing.assert_array_equal(app._skyline.follow.call_args.args[0], app._orbit.pivot)
 
 
-def test_run_stops_the_song_when_the_window_closes(app, mock_song):
+def test_status_bar_shows_a_bar_for_each_thing_going_on(app):
+    # Arrange: a rebuild, and lidar on its fourth tile of 80
+    app._job = mock.Mock(done=False)
+    app._skyline = mock.create_autospec(
+        SkylineLoader, instance=True, progress=LoadProgress("Measuring", 4, 80), error="")
+
+    # Act
+    with mock.patch(f"{_MODULE}.draw_progress", autospec=True) as mock_draw:
+        _run_frame(app)
+        app._job, app._skyline.progress = None, None
+        _run_frame(app)
+
+    # Assert: none once both are done
+    assert mock_draw.call_args_list == [mock.call(), mock.call(4, 80)]
+
+
+def test_run_stops_the_song_and_thunder_when_the_window_closes(app, mock_song, mock_weather):
     # Act
     with mock.patch(f"{_MODULE}.loop", autospec=True):
         app.run()
 
     # Assert
     mock_song.stop.assert_called_once_with()
+    mock_weather.stop.assert_called_once_with()

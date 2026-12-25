@@ -19,6 +19,7 @@ import shapely
 from ..config.schema import SceneConfig
 from ..models.road_types import RoadType
 from ..models.terrain import Terrain
+from ..models.water import Water
 from ..rendering.color_space import srgb255_to_linear
 from ..rendering.window_table import BuildingKeys
 from ..scene.bridge_decks import BridgeDecks, build_bridge_decks
@@ -126,6 +127,9 @@ class CityGeometry:
         building_keys: What the window table needs to know of the same buildings.
         decks: Roads raised off the terrain at bridges; none when [terrain] is off.
         deck_triangles: (D, DECK_FLOATS) triangles of those roads.
+        water: The water that reflects, or None while [water] is off.
+        water_map: Where it is, 1 on water; None without any.
+        water_color: (3,) its linear color.
     """
 
     terrain: Terrain
@@ -140,15 +144,21 @@ class CityGeometry:
     building_keys: BuildingKeys
     decks: BridgeDecks
     deck_triangles: np.ndarray
+    water: t.Optional[Water]
+    water_map: t.Optional[ZoneMap]
+    water_color: np.ndarray
 
 
-def build_city_geometry(scene: t.Any, config: SceneConfig, terrain: Terrain) -> CityGeometry:
+def build_city_geometry(
+    scene: t.Any, config: SceneConfig, terrain: Terrain, water: t.Optional[Water] = None
+) -> CityGeometry:
     """Build every static GPU array for a scene on its terrain.
 
     Args:
         scene: Built Scene (roads, zones, buildings).
         config (SceneConfig): Working config (colors).
         terrain (Terrain): Ground under the scene.
+        water (Water, optional): Water that reflects.
 
     Returns:
         CityGeometry: The arrays.
@@ -173,6 +183,10 @@ def build_city_geometry(scene: t.Any, config: SceneConfig, terrain: Terrain) -> 
         walls=walls,
         building_points=points,
         building_keys=BuildingKeys.from_buildings(scene.buildings),
+        water=water,
+        water_map=_water_map(water) if water is not None and water.bodies else None,
+        water_color=np.array(srgb255_to_linear(hex_to_rgb(config.zones.colors.water)),
+                             dtype=np.float32),
     )
 
 
@@ -221,6 +235,25 @@ def _zone_map(scene: t.Any, config: SceneConfig) -> ZoneMap:
             polygons.append(house.footprint)
             layer_colors.append(house.base_color)
 
+    return _build_map(polygons, np.array([srgb255_to_linear(c) for c in layer_colors]))
+
+
+def _water_map(water: Water) -> ZoneMap:
+    """The water as a top-down map: 1 on water, 0 elsewhere."""
+    polygons = [body.polygon for body in water.bodies]
+    return _build_map(polygons, np.ones((len(polygons), 3)))
+
+
+def _build_map(polygons: t.List[t.Any], colors: np.ndarray) -> ZoneMap:
+    """Polygons as a top-down color map around all of them.
+
+    Args:
+        polygons (list): Shapely polygons, later ones over earlier ones.
+        colors (np.ndarray): (N, 3) linear color of each.
+
+    Returns:
+        ZoneMap: Triangles in map clip space, the area covered, the texel size.
+    """
     if not polygons:
         return ZoneMap(np.zeros((0, ZONE_FLOATS), dtype=np.float32), (0.0, 0.0, 1.0, 1.0), (1, 1))
     x0, y0, x1, y1 = shapely.total_bounds(np.asarray(polygons, dtype=object))
@@ -229,11 +262,10 @@ def _zone_map(scene: t.Any, config: SceneConfig) -> ZoneMap:
         int(min(MAX_TEXTURE_PX, max(1, np.ceil((y1 - y0) / ZONE_TEXEL_M)))),
     )
     source, xy = _triangles(polygons)
-    linear = np.array([srgb255_to_linear(c) for c in layer_colors], dtype=np.float32)
     out = np.empty((len(xy), ZONE_FLOATS), dtype=np.float32)
     out[:, 0] = (xy[:, 0] - x0) / (x1 - x0) * 2.0 - 1.0
     out[:, 1] = (xy[:, 1] - y0) / (y1 - y0) * 2.0 - 1.0
-    out[:, 2:5] = linear[np.repeat(source, 3)]
+    out[:, 2:5] = colors.astype(np.float32)[np.repeat(source, 3)]
     return ZoneMap(out, (float(x0), float(y0), float(x1), float(y1)), size)
 
 

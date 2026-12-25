@@ -6,6 +6,173 @@ tags: [gpu, rendering, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## Movement gets a lighter picture, stills never do (2026-12-24, uncommitted)
+
+The user saw 18 fps in Seattle and asked for "cheaty strategies", as toggles, with
+full quality kept for stills. Fable measured the pipeline and designed them.
+
+- **Lighter only while something moves.** Exports take none of it and use today's code.
+- **Drawn at 0.75 scale and enlarged.** Lights are sized for the window's width, or the
+  smaller picture would be brighter.
+- **The enlarged picture is sharpened** (`city_shown.wgsl`), in the pass that enlarges
+  it, for about 0.1 ms at 2560x1440. No pixel goes past the ones around it, or lamps
+  would get dark rings. At the default of 1, contrast between neighboring pixels goes
+  from 70 to 82% of full size's from the air and from 83 to 91% at the shore. It looks
+  crisper but isn't closer to the full picture pixel by pixel: detail that wasn't drawn
+  stays gone.
+- **Fixed lights are seen in a compute pass**, with numpy as the reference. It differs
+  by at most 1 of 255 levels. Parked cars stay in numpy, since which lamps show depends
+  on the camera, and there are few enough. Rejected: numpy on another thread, a few
+  frames late, because the picture would no longer be the same.
+- **The flipped mirror corrects its depth.** The user's idea of flipping the picture is
+  wrong from the air, where it smears downtown across the bay. So each ray starts at
+  the shore and moves twice to where the thing it found stands. A compute pass finds
+  the shore above every texel in one sweep per column.
+- **Flipped has a brightness slider, 0.7 by default**, because the user found it too
+  bright. No one value matches Full: in Seattle, Flipped at 1 adds 1.72 times Full's
+  light at the shore and 0.72 times from the air; at 0.7, 1.26 and 0.51.
+- **Fast and Flipped are both kept** until the user picks one; they cost the same.
+- **`water.is_fast` is gone**: a saved setting that also changed exports.
+
+## Rust won't make frames faster yet (2026-12-24)
+
+The user asked, half joking, when to rewrite in Rust. A Fable review read the code
+(it ran nothing) next to these New York timings at 1600x900: 19 to 26 ms still
+without water, 26 to 37 with it, about 80 with everything moving.
+
+- **No rewrite.** Still frames are GPU time, which is WGSL in any language, and
+  wgpu-py already calls the Rust wgpu library.
+- **The CPU cost is one job**: moving the camera re-evaluates every light in numpy
+  (`light_table.evaluate`, about 39 ms). A compute pass now does it while moving.
+- **When Rust would pay**: more than about 8 ms a frame left in branchy Python that
+  fits neither numpy nor a compute pass, such as cars that turn and change lanes.
+  Then a small native module, not a rewrite.
+
+## Water sees the clouds by a look of its own (2026-12-24, uncommitted)
+
+The user expected clouds and the horizon's haze to change how the sun and moon reflect.
+
+- **Clouds are looked up again from the water** (`clouds_above` in
+  `city_cloud_layer.wgsl`), along the reflected ray. The drawn clouds can't be reused:
+  what a wave reflects is often outside the picture.
+- **One look at the thickness, not steps**, in 4 directions for the sky's 16. One per
+  direction cost 7.6 ms at 3200x1800, four cost 2.6.
+- **Rejected: a ready-made cloud map or a kept picture of the clouds.** Prototypes at
+  3200x1800 over Seattle (clear 24.2 ms, clouds 27.8): a top-down map for the water to
+  read saves 0.7 to 0.8 ms before the cost of drawing it. Clouds that cost nothing at
+  all, in the sky and the water, save 1.0 to 1.3, and keeping them still would stop
+  their drift. The other 2.2 to 2.3 ms comes with turning weather on, not from working
+  out clouds; which step it is wasn't measured.
+- **Gaps and distance thin the cover, not the cloud's thickness.** At a low angle any
+  thin cloud is opaque, which gave the reflections hard edges.
+- **`look_air`** lays a vibe's haze and horizon glow between the water and the camera over
+  the reflection, at full strength. Before, the reflected sun skipped it. The normal look
+  leaves the reflection alone: its air only adds light.
+
+## Fast water is a second mirror, not a replacement (2026-12-24, uncommitted)
+
+The user saw about 9 fps with water, liked the look, and asked for an optimization
+as a second option. Fable designed it; its first settings looked blocky up close.
+
+- **The rays to buildings were the cost to cut, not the ripples**, which take about
+  3 ms to animate. So the fast way keeps the same ripples, lamps and sky.
+- **Fewer rays, each reading an average.** One texel per 3 by 3 pixels sends 6 rays,
+  and each reads smaller copies of the picture over the strip its neighbors would
+  have hit.
+- **Rays are shared out by a hash.** Fable's 2 by 2 pattern showed blocks and a 4 by
+  4 one a grid of dots; the hash looks like glitter. It flickers about a quarter as
+  much from frame to frame as the full way at the shore, a third from the air.
+- **`SMOOTH` is 0.4.** Fable's 0.8 smeared the glitter into blocks.
+- **Each of a texel's rays looks at other distances.** With one offset for all, whole
+  texels went dark in a patch near the shore.
+- **Only while something moves**, never in exports (see above).
+- Rejected: one flat ray with ripples that shift the lookup. How far to shift isn't
+  known, and there is nothing to read past the shoreline.
+
+## Water reflects by a different method per source (2026-12-24, uncommitted)
+
+The user asked for a cheap reflection, perhaps the picture above flipped, with
+ripples of adjustable size and strength that move and loop, perhaps from an FFT.
+
+- **Buildings: rays through the depth buffer.** A flipped picture is right only for
+  things standing at the shore of flat water. Rays follow the ripples. The cost is
+  that what is off screen doesn't reflect.
+- **Lamps: one additive streak each.** They are too small for a few rays to hit.
+  Only lamps within 200 m of water with no building between get one, worked out when
+  the geometry is built.
+- **Sky, sun and moon: each look's own `look_sky`**, blurred by the ripples, so a new
+  vibe's sky reflects without extra work.
+- **Ripples: an FFT tile of slopes**, as the user suggested. Every frequency is
+  rounded to whole turns per loop, so it repeats exactly. Two turned copies hide the
+  tiling. Mips hold squared slopes too, so ripples smaller than a pixel turn into blur
+  instead of noise. Nothing is displaced: from the air only the slope shows.
+- **Calm and rough patches drift; they don't churn.** They were the moving ripple tile
+  stretched to 8 km, so 500 m patches changed as fast as 1.5 m ripples, which the user
+  found too fast. Now they are the tile's still first moment (its fourth channel) and
+  move with the wind at `patch_speed`. They come around after 8 km, not with `loop_s`,
+  without a jump.
+- **Buildings and lamps default to 4 times real.** Real strength was right but dim
+  next to photos, which are long exposures.
+- **Streaks are drawn into a smaller texture** that reads the ripples once per texel.
+  At full size they cost about 82 ms a frame. The live view uses 4 rays and 3 pixel
+  texels, High quality and exports 8 and 2; 2 rays looked dotty.
+- Rejected: drawing the city a second time upside down (twice the geometry and light
+  cost), and displaced water geometry.
+
+## Weather is a layer beside the looks (2026-12-24, uncommitted)
+
+The user asked for rain and snow "vibes" that go over or under any vibe, plus
+clouds and lightning. A vibe replaces the look, so weather can't be one.
+
+- **Its own passes and one hook in the shared composite.** Clouds and falling
+  things are drawn into their own targets. The composite lays them under the look
+  (before the tone map) or over it (after). `city_clear.wgsl` is the stand-in with
+  no weather, so weather off compiles to the old picture.
+- **Rain and snow are particles in boxes around the camera**, placed in the vertex
+  shader from a hash and wrapped, so nothing is simulated. Each checks the depth
+  buffer. `Precipitation` is the base class, `Rain` and `Snow` the kinds; a new
+  kind is a subclass listed in `PRECIPITATION`.
+- **Drops take the light behind them**, from the pools, lights, windows and clouds.
+  Evenly gray rain looked like scratches on the lens.
+- **Clouds are a slab stepped through 10 times** (40 in stills), with thickness
+  from two drifting noise tiles. The city lights them from a blurred top-down map
+  of its lamps (`SkyGlow`).
+- **Lightning is worked out from a seed and a strike number**, so a still can show
+  a given flash again. There is always a second of dark between two flashes, for
+  safety, and `is_smooth` removes the flicker.
+- Measured on New York at 1600x900: everything on adds 3 to 7 ms a frame, no single
+  kind over 2.5 ms.
+- Rejected: scrolling 2D rain layers (no depth, and they swim when the camera
+  turns), and a compute particle simulation (state to keep, and stills would depend
+  on history).
+
+## One composite, two looks (2026-12-24, uncommitted)
+
+The outline sliders worked without a vibe and did nothing with one. The vibe
+composite was a second copy of the whole last step, and each vibe had its own
+outline settings, so anything added to one could be missed in the other. The user
+wants the normal sliders to act in vibes too, except where a vibe replaces them.
+
+- **One chain**, `city_composite.wgsl`: sum, exposure, tone map and encode are
+  written once. A look is a file that adds light before (`look_light`) and recolors
+  after (`look_color`). `city_plain.wgsl` and `city_neon.wgsl` are the two.
+- **Shared settings by default.** A vibe holds only what it replaces: colors, sky,
+  sun or moon, light filter, neon windows, picture adjustments, haze. Outlines, side
+  shading, horizon band, vignette, exposure and stars are the normal ones.
+- **Haze stays separate.** A vibe's haze has two colors and builds up over 4 km,
+  where the normal veil uses the lights' own distance (8 km). One set of values
+  can't suit both. The user agreed.
+- **A test holds it in place.** `test_look_settings.py` reads Studio's own lists of
+  settings and moves each one in every vibe, day and night. A setting must change
+  the picture, or carry a `vibe_note` and change nothing.
+- **Uniforms go by name** (`gpu/uniform_block.py`), and `test_uniform_block.py`
+  compares them with the shader structs.
+- Vibes look slightly different: the vignette now works on linear light, so corners
+  are lighter; stars pass through the tone map; the horizon band shows in the vibe's
+  horizon color. Frames without a vibe match the old ones ([log](log.md)).
+- Rejected: one shader with a branch (Metal rounds the normal frame differently),
+  and five hooks for each stage (only two are used).
+
 ## No distance detail for buildings (2026-12-24, uncommitted)
 
 The user suggested drawing far buildings with fewer polygons, down to a
@@ -14,11 +181,85 @@ is, 13 ms with every building a rectangle, 11 ms with none. The most it could
 save is 3 ms, for shapes that visibly change as the camera moves, so it wasn't
 built. The slow part was the light pools ([log](log.md)).
 
+## Outlines and side shading set buildings apart (2026-12-24, uncommitted)
+
+Vibes paint every unlit wall one color and the plain look leaves them near black,
+so overlapping buildings merged. The composite now draws two cues. (Each vibe first
+had its own settings for them; now all share one set, see above.)
+
+- **Outline:** reversed depth changes evenly across a flat surface at any angle, so
+  its second difference is 0 except at edges, and positive only on the near side.
+  That needs four depth reads and no normals. Corners get 0.4 of the line's
+  strength, gaps to something behind get all of it. It fades once a line covers 2
+  to 8 m of city, or low distant roofs turn into scribble.
+- **Side shading:** walls are lit by the angle they already write into albedo alpha,
+  from the vibe's sun or moon, or the northeast without one. With reflectance at 0
+  that alpha needs the building decal pipeline, which then adds nothing.
+- Widths are for a 1080 px high picture, so exports match the window.
+- In the plain look the line's strength is squared: at the same number it looked much
+  stronger on black than in a vibe.
+- No measurable cost (about 26 ms with and without, New York at 1600x900).
+- Rejected: a bottom-to-top fade (weak where rooflines match), and outlines as
+  geometry (2.6M walls).
+
+## Vibe haze builds up over 4 km (2026-12-24, uncommitted)
+
+The user saw no haze in the vibes. It ran, but over 14 to 16 km and in nearly the
+walls' own color: a New York wall changed by about 4 of 255. It now starts at 4 km
+with lighter colors, turns to its far color as it thickens instead of from 25 km
+out, and Distance goes down to 0.2 km. Wide views like San Bernardino are hazier
+than before; raising Distance clears them.
+
+## Windows light their wall from stored cells (2026-12-24, uncommitted)
+
+Unlit walls read as plain black. The user asked for glow around windows that is
+worked out once, not per frame. A compute pass writes one color per window cell
+(4 bytes): the lit windows around it, spread as a gaussian in two passes, along
+rows and up columns. The wall shader blends the four nearest cells. New York: 15.0M
+cells (60 MB), about 70 ms once, no change in frame time (18 ms at 1600x900).
+Strength is applied when drawing, so its slider costs nothing; reach runs the pass
+again (110 ms at 40 m).
+
+- Weights add up to 1, so reach spreads the light without adding any.
+- Starts at 0.4 and 25 m by eye. At 8 m single windows sat in spotty halos.
+- Pixels bigger than the reach blend to the building's average, or far walls would
+  flicker.
+- The glow goes into the wall's color, not the window target, or neon windows would
+  recolor it and the blur would smear it.
+- Known limits: walls too narrow for a window stay dark, and at a setback the
+  wall below also gets a little light from rows above its top, which aren't drawn.
+- Rejected: a texture per wall (2.6M walls), and summing nearby windows per pixel.
+
+## Haze and the sun or moon (2026-12-24, uncommitted)
+
+`haze.disc_share` times the haze amount does two things in `city_neon.wgsl`: the
+disc fades into the sky behind it toward the horizon, and haze near it, in the sky
+and over the ground, turns toward its glow color. It fades into the sky and not
+the haze color, so no outline shows. Starts at 0.4.
+
+## The moon's seas come from a picture (2026-12-24, uncommitted)
+
+The user supplied a painted full moon and asked for something much lighter.
+`tools/write_moon_map.py` keeps its brightness only and removes 65% of the shading
+across the disc, because the picture is dark on its left and the phase does the
+shading. `moon.surface` (0.25) mixes the map in, so the tint still sets the color.
+The map has mips, or a small moon would flicker. It is a Vecteezy picture and this
+repo is public, so git ignores the map; without it the moon is plain.
+
+## The moon is a lit ball, the sun a flat disc (2026-12-24, uncommitted)
+
+Both are one disc in `city_neon.wgsl`. For the moon, `moon_light` shades it as a
+ball with the light coming round from behind by the right, so one phase angle
+gives every crescent, and it waxes from the right as in the northern hemisphere.
+The dark side is the sky plus 7% of the tint, and hides the stars. The glow
+scales with the lit share, computed once per frame in `MoonConfig.lit_share`.
+Rejected: two overlapping circles, which give the wrong shape near the quarters.
+
 ## Two vibes share one shader (2026-12-23, uncommitted)
 
 The user asked for a cyberpunk look from a picture: navy blocks, cyan and orange
 light, red signs. The vaporwave shader already did all but the signs, so both
-looks are one `NeonConfig` with different values. Neon windows hash the wall's
+looks are one `VibeConfig` with different values. Neon windows hash the wall's
 world position in 9 x 9 x 3.5 m cells, so neighbors share a color and it stays
 put as the camera moves. Cells double in size with each doubling of distance past
 1.5 km, or they would flicker as single pixels.

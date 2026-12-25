@@ -1,9 +1,6 @@
-"""Per-frame inputs for the city renderer: the uniform block and the stars.
+"""Per-frame inputs for the city renderer: the uniform block and the stars."""
 
-Layout of the uniform block must match ``Frame`` in shaders/city_common.wgsl.
-"""
-
-import struct
+import math
 import typing as t
 
 import numpy as np
@@ -14,13 +11,25 @@ from ..rendering.building_light import lights_buildings
 from ..rendering.building_pass import get_window_glow_px
 from ..rendering.color_space import hex_to_linear, srgb255_to_linear
 from ..rendering.render_utils import compute_focal_length, compute_horizon_y
+from .uniform_block import UniformBlock
 
-CITY_FRAME_FLOATS: int = 76
-CITY_FRAME_BYTES: int = CITY_FRAME_FLOATS * 4
+# ``Frame`` in shaders/city_common.wgsl, which says what each member holds.
+FRAME_BLOCK = UniformBlock({
+    "view_proj": 4, "inv_view_proj": 4, "camera": 1, "viewport": 1, "knee": 1, "glow": 1,
+    "grade": 1, "grade2": 1, "haze": 1, "atmos": 1, "horizon_color": 1, "win": 1, "dist": 1,
+    "relief": 1, "relief_color": 1,
+})
 
 # Cap on the window glow blur radius (px). Only a camera a few meters off the
 # ground gets near it; the CPU path has no cap.
 MAX_WINDOW_GLOW_PX: float = 64.0
+
+# Height of the picture that outline widths are given for (px).
+_OUTLINE_REFERENCE_PX: float = 1080.0
+
+# Where the light on walls comes from without a vibe (rad from east): the same
+# northeast as the walls' own shading in city_buffers.
+MOON_ANGLE: float = math.pi / 4.0
 
 # Floats per star instance: pixel x, pixel y, radius, linear rgb.
 STAR_FLOATS: int = 6
@@ -38,6 +47,10 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
     high_quality: bool,
     nearest_building_m: float,
     reference_width: t.Optional[int] = None,
+    has_vibe: bool = False,
+    light_angle: float = MOON_ANGLE,
+    star_gain: float = 1.0,
+    has_water: bool = False,
 ) -> bytes:
     """Pack the city renderer's per-frame uniform block.
 
@@ -55,9 +68,14 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
         reference_width (int, optional): Width of the frame this one matches:
             the horizon glow band, set in pixels, keeps the share of the
             frame it has at that width. None uses its pixel width as is.
+        has_vibe (bool): A vibe draws this frame (see marks_buildings).
+        light_angle (float): Compass direction side shading's light comes
+            from, in radians counterclockwise from east.
+        star_gain (float): Multiplies the light of the stars.
+        has_water (bool): Water reflects buildings (see marks_buildings).
 
     Returns:
-        bytes: CITY_FRAME_BYTES of little-endian float32.
+        bytes: The packed FRAME_BLOCK.
     """
     view_proj = get_reversed_view_projection(camera)
     inv_view_proj = np.linalg.inv(view_proj)
@@ -71,26 +89,29 @@ def pack_city_frame(  # noqa: PLR0913 - one caller (CityView), all per-frame inp
     horizon_half_width = float(atmos.horizon_glow_width_px // 2)
     if reference_width is not None:
         horizon_half_width *= width / reference_width
-    values = [
-        *view_proj.T.reshape(-1),        # WGSL matrices are column-major
-        *inv_view_proj.T.reshape(-1),
-        *camera.position, focal_length,
-        float(width), float(height), float(horizon_y), 0.0,
-        knee.knee_start, knee.knee_max, 0.0, 0.0,
-        atmos.glow_falloff_steepness, atmos.glow_wing_exponent,
-        atmos.glow_tail_strength, atmos.glow_cutoff_mult,
-        2.0 ** grade.exposure, atmos.vignette_strength, atmos.vignette_radius,
-        1.0 if encode_srgb else 0.0,
-        1.0 if grade.tonemap == "aces" else 0.0,
-        config.buildings.reflectance if lights_buildings(config) else 0.0, 0.0, 0.0,
-        *srgb255_to_linear(atmos.haze_color), atmos.haze_alpha / 255.0,
-        atmos.falloff_distance, 1.0 if atmos.haze_enabled else 0.0,
-        horizon_half_width, atmos.horizon_glow_peak_alpha / 255.0,
-        *hex_to_linear(atmos.horizon_glow_color), 0.0,
-        *_window_values(config, nearest_building_m, focal_length, high_quality),
-    ]
-    assert len(values) == CITY_FRAME_FLOATS, len(values)
-    return struct.pack(f"<{CITY_FRAME_FLOATS}f", *values)
+    relief = config.relief
+    outline_px = max(1.0, round(relief.outline_width_px * height / _OUTLINE_REFERENCE_PX))
+    return FRAME_BLOCK.pack({
+        "view_proj": view_proj.T,        # WGSL matrices are column-major
+        "inv_view_proj": inv_view_proj.T,
+        "camera": (*camera.position, focal_length),
+        "viewport": (width, height, horizon_y, star_gain),
+        "knee": (knee.knee_start, knee.knee_max, 0.0, 0.0),
+        "glow": (atmos.glow_falloff_steepness, atmos.glow_wing_exponent,
+                 atmos.glow_tail_strength, atmos.glow_cutoff_mult),
+        "grade": (2.0 ** grade.exposure, atmos.vignette_strength, atmos.vignette_radius,
+                  encode_srgb),
+        "grade2": (grade.tonemap == "aces",
+                   config.buildings.reflectance if lights_buildings(config) else 0.0,
+                   *_wall_glow_values(config)),
+        "haze": (*srgb255_to_linear(atmos.haze_color), atmos.haze_alpha / 255.0),
+        "atmos": (atmos.falloff_distance, atmos.haze_enabled, horizon_half_width,
+                  atmos.horizon_glow_peak_alpha / 255.0),
+        "horizon_color": (*hex_to_linear(atmos.horizon_glow_color), 0.0),
+        **_window_values(config, nearest_building_m, focal_length, high_quality),
+        "relief": (relief.outline, outline_px, relief.side_shading, light_angle),
+        "relief_color": (*hex_to_linear(relief.color), marks_buildings(config, has_vibe, has_water)),
+    })
 
 
 def get_reversed_view_projection(camera: Camera) -> np.ndarray:
@@ -151,10 +172,35 @@ def _max_window_glow_px(glow_m: float, nearest_m: float, focal_length: float) ->
     return float(min(round(glow_px), MAX_WINDOW_GLOW_PX))
 
 
+def _wall_glow_values(config: SceneConfig) -> t.Tuple[float, float]:
+    """Strength and reach (m) of the windows' light on walls; zeros without windows."""
+    windows = config.windows
+    return (0.0, 0.0) if windows is None else (windows.wall_glow, windows.wall_glow_reach_m)
+
+
+def marks_buildings(config: SceneConfig, has_vibe: bool, has_water: bool = False) -> bool:
+    """Whether walls and roofs write what they are and face into the albedo's alpha.
+
+    Args:
+        config (SceneConfig): Working config.
+        has_vibe (bool): A vibe draws the frame: walls and roofs have their own colors.
+        has_water (bool): Water reflects walls, but not roofs.
+
+    Returns:
+        bool: True while buildings catch pools, have shaded sides, a vibe is on, or
+        snow lies on roofs, lightning lights walls or water reflects them.
+    """
+    needs_weather = config.weather.snow.enabled or config.weather.lightning.enabled
+    return (
+        has_vibe or has_water or lights_buildings(config) or config.relief.side_shading > 0.0
+        or needs_weather
+    )
+
+
 def _window_values(
     config: SceneConfig, nearest_m: float, focal_length: float, high_quality: bool
-) -> t.List[float]:
-    """The window vec4 plus the distance vec4 (zeros without buildings or windows).
+) -> t.Dict[str, t.Tuple[float, ...]]:
+    """The ``win`` and ``dist`` members (zeros without buildings or windows).
 
     Per-building and per-floor window values live in the window table
     buffers (gpu/window_buffers.py); only settings for every building are here.
@@ -166,17 +212,17 @@ def _window_values(
         high_quality (bool): Area-integrated windows.
 
     Returns:
-        list[float]: 8 floats.
+        dict[str, tuple[float, ...]]: Both members' values, by name.
     """
     buildings, windows = config.buildings, config.windows
     if buildings is None or windows is None:
-        return [0.0] * 8
-    return [
-        windows.extinction_strength, windows.max_distance_m,
-        windows.glow_fade_px.lo, windows.glow_fade_px.hi,
-        buildings.building_max_distance_m, windows.glow_m, 1.0 if high_quality else 0.0,
-        _max_window_glow_px(windows.glow_m, nearest_m, focal_length),
-    ]
+        return {"win": (0.0,) * 4, "dist": (0.0,) * 4}
+    return {
+        "win": (windows.extinction_strength, windows.max_distance_m,
+                windows.glow_fade_px.lo, windows.glow_fade_px.hi),
+        "dist": (buildings.building_max_distance_m, windows.glow_m, high_quality,
+                 _max_window_glow_px(windows.glow_m, nearest_m, focal_length)),
+    }
 
 
 def build_stars(camera: Camera, width: int, height: int, config: SceneConfig) -> np.ndarray:
@@ -196,7 +242,7 @@ def build_stars(camera: Camera, width: int, height: int, config: SceneConfig) ->
     """
     stars = config.stars
     empty = np.zeros((0, STAR_FLOATS), dtype=np.float32)
-    if stars is None or not stars.stars_enabled:
+    if stars is None or not stars.stars_enabled or stars.count == 0:
         return empty
     horizon_y = compute_horizon_y(
         camera, camera.get_view_matrix(), camera.get_projection_matrix(), width, height

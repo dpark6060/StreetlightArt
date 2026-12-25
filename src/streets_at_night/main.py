@@ -26,7 +26,7 @@ from .config.schema import HeatHazeConfig, QualityPreset, SceneConfig
 from .scene_loader import (
     bounds_to_bbox,
     load_scene,
-    load_terrain,
+    load_ground,
 )
 from .rendering.animate_service import (
     build_animate_haze,
@@ -744,8 +744,8 @@ def _render_gpu(
     scene = copy.copy(scene)
     scene.buildings = load_skyline(scene, config, scene.camera.target, cache_dir)
     print(f"Rendering on the GPU at {preset.width}×{preset.height}...")
-    terrain = load_terrain(config, scene.camera, cache_dir)
-    view = CityView(scene, config, "rgba8unorm", terrain)
+    ground = load_ground(config, scene.camera, cache_dir)
+    view = CityView(scene, config, "rgba8unorm", ground.terrain, water=ground.water)
     image = Image.fromarray(view.render_image(scene.camera, (preset.width, preset.height)))
     image.save(str(output_path), format=_resolve_output_format(output_path, format_override))
     print(f"Done. Output: {output_path}")

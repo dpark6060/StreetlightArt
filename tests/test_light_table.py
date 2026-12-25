@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import shapely
 
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.schema import SceneConfig
@@ -27,6 +28,7 @@ from streets_at_night.gpu.light_table import (
     build_light_table,
     evaluate,
     set_light_ground,
+    set_light_water,
 )
 from streets_at_night.models.car import CarLightPair
 from streets_at_night.models.commercial import create_wall_light
@@ -35,6 +37,7 @@ from streets_at_night.models.light_source import LightSource, LightTag
 from streets_at_night.models.road_types import RoadType
 from streets_at_night.models.streetlight import StreetLight, config_to_fixture_profile
 from streets_at_night.models.terrain import Terrain
+from streets_at_night.models.water import Water, WaterBody, WaterKind
 from streets_at_night.scene.bridge_decks import BridgeDecks, build_bridge_decks
 
 _WIDTH = 896
@@ -283,6 +286,29 @@ def test_evaluate_sprites_match_per_light_packer(placed, flat):
     # Assert
     expected = pack_sprites(scene.lights, scene.camera, _WIDTH, config)
     np.testing.assert_allclose(_sorted(sprites), _sorted(expected), rtol=1e-5, atol=1e-6)
+
+
+def test_evaluate_sprites_say_which_water_a_lamp_shows_in(placed, flat):
+    """Cars show in none, and nothing else about a sprite changes."""
+    # Arrange: water everywhere
+    scene, config = placed
+    polygon = shapely.box(-1e4, -1e4, 1e4, 1e4)
+    water = Water((WaterBody(polygon, np.zeros((0, 2)), WaterKind.SEA),))
+    dry = build_light_table(scene, config, flat, _NO_DECKS)
+
+    # Act
+    wet = set_light_water(dry, water, flat, [])
+    _, dry_sprites = evaluate(dry, config, scene.camera, _WIDTH)
+    _, wet_sprites = evaluate(wet, config, scene.camera, _WIDTH)
+
+    # Assert
+    is_car = (wet.kind == CAR_POINT) | (wet.kind == CAR_CONE)
+    np.testing.assert_array_equal(np.isnan(wet.water_z), is_car)
+    np.testing.assert_array_equal(dry_sprites[:, 3], 0.0)
+    assert set(np.unique(wet_sprites[~np.isnan(wet_sprites[:, 3]), 3])) == {0.0}
+    np.testing.assert_array_equal(
+        np.delete(wet_sprites, 3, axis=1), np.delete(dry_sprites, 3, axis=1))
+    assert set_light_water(wet, None, flat, []).water_z is None
 
 
 def test_evaluate_brightness_edit_changes_only_that_pool(placed, flat):

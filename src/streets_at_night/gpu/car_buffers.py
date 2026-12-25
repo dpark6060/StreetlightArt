@@ -27,7 +27,7 @@ from .light_table import get_glow_light
 CAR_FRAME_FLOATS: int = 16 + 5 * 4 + 9 * 4
 CAR_FRAME_BYTES: int = CAR_FRAME_FLOATS * 4
 
-# Match GLOW_MATCH_LO and GLOW_MATCH_STEPS in city_cars.wgsl; up to 2^14 px.
+# Match GLOW_MATCH_LO and GLOW_MATCH_STEPS in city_light_records.wgsl; up to 2^14 px.
 _GLOW_MATCH_LO: float = -2.0
 _GLOW_MATCH_STEPS: int = 32
 _GLOW_MATCH_HI: float = 14.0
@@ -141,9 +141,9 @@ def pack_car_frame(
     pool = atmos.illumination_brightness / 255.0
     values = [
         *view_proj.T.reshape(-1),
-        *_get_frustum_planes(view_proj).reshape(-1),
+        *get_frustum_planes(view_proj).reshape(-1),
         *camera.position, compute_focal_length(camera, sized_for),
-        float(width), float(height), width / sized_for, _get_longest_shimmer(config, width),
+        float(width), float(height), width / sized_for, get_longest_shimmer(config, width),
         atmos.falloff_distance,
         1.0 / atmos.scatter_distance if atmos.glow_expansion_enabled else 0.0,
         atmos.min_brightness_threshold, atmos.glow_max_alpha / 255.0,
@@ -163,7 +163,7 @@ def pack_car_frame(
     return struct.pack(f"<{CAR_FRAME_FLOATS}f", *values)
 
 
-def _get_frustum_planes(view_proj: np.ndarray) -> np.ndarray:
+def get_frustum_planes(view_proj: np.ndarray) -> np.ndarray:
     """(5, 4) left, right, bottom, top and near planes, normals of length 1 pointing in.
 
     Args:
@@ -174,7 +174,7 @@ def _get_frustum_planes(view_proj: np.ndarray) -> np.ndarray:
     return planes / np.linalg.norm(planes[:, :3], axis=1, keepdims=True)
 
 
-def _get_longest_shimmer(config: SceneConfig, width: int) -> float:
+def get_longest_shimmer(config: SceneConfig, width: int) -> float:
     """How far the shimmer can move a light, in output pixels (0 without one)."""
     haze = config.heat_haze
     if haze is None:

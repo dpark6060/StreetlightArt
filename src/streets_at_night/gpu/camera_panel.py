@@ -7,7 +7,7 @@ from imgui_bundle import imgui
 
 from ..camera.coordinates import CoordinateTransformer, feet_to_meters, meters_to_feet
 from ..config.schema import SceneConfig
-from .orbit_camera import PITCH_MAX_DEG, PITCH_MIN_DEG, OrbitCamera, OrbitView
+from .orbit_camera import PITCH_MAX_DEG, OrbitCamera, OrbitView
 from .ui.registry import PanelEntry
 
 # Size of the - and + steps on coordinates, plain and with Ctrl held (degrees).
@@ -69,14 +69,17 @@ class CameraPanel:
         )
         if changed:
             orbit.set_altitude(feet_to_meters(new))
-        above = meters_to_feet(orbit.get_height_above_ground())
-        imgui.text_disabled(f"{above:,.0f} ft above the ground")
+        imgui.same_line()
+        imgui.text_disabled(f"{orbit.get_height_above_ground():,.0f} m from ground")
 
         imgui.separator_text("Looking at")
-        self._draw_place(
-            "target", orbit.get_view_center(), orbit.move_center_to,
-            "The ground in the middle of the view. Moves the whole view there.",
-        )
+        if orbit.is_looking_at_ground():
+            self._draw_place(
+                "target", orbit.get_view_center(), orbit.move_center_to,
+                "The ground in the middle of the view. Moves the whole view there.",
+            )
+        else:
+            imgui.text_disabled("Sky")
 
         imgui.separator_text("Direction")
         changed, new = imgui.slider_float("Heading (deg)", orbit.heading_deg, 0.0, 360.0, "%.1f")
@@ -84,10 +87,12 @@ class CameraPanel:
         if changed:
             orbit.set_heading(new)
         changed, new = imgui.slider_float(
-            "Tilt down (deg)", orbit.pitch_deg, PITCH_MIN_DEG, PITCH_MAX_DEG, "%.1f")
-        imgui.set_item_tooltip("Low is toward the horizon, high is straight down.")
+            "Tilt down (deg)", orbit.tilt_deg, -PITCH_MAX_DEG, PITCH_MAX_DEG, "%.1f")
+        imgui.set_item_tooltip(
+            "0 is the horizon, above 0 looks down, below 0 looks up. The camera turns "
+            "where it stands.")
         if changed:
-            orbit.set_pitch(new)
+            orbit.set_tilt(new)
         changed, new = imgui.slider_float("Field of view (deg)", orbit.fov_deg, *_FOV_RANGE_DEG, "%.0f")
         imgui.set_item_tooltip("Smaller is a longer lens.")
         if changed:

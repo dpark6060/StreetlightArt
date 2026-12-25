@@ -39,6 +39,10 @@ _BUILDING_PARTS_PARAMS: dict = {"tags": {"building:part": True}}
 
 _SERVICE_ROADS_PARAMS: dict = {"tags": {"highway": "service"}}
 
+_WATER_PARAMS: dict = {
+    "tags": {"natural": ["water", "coastline"], "waterway": ["riverbank"]}
+}
+
 
 def load_roads(bbox: t.Tuple[float, float, float, float], cache_dir: Path) -> gpd.GeoDataFrame:
     """Download or load cached road network edges for the given bounding box.
@@ -192,6 +196,38 @@ def load_building_parts(
     return gpd.read_file(cache_path)
 
 
+def load_water(
+    bbox: t.Tuple[float, float, float, float], cache_dir: Path
+) -> t.Optional[gpd.GeoDataFrame]:
+    """Load lakes, rivers and the coastline (see data.water_shapes).
+
+    The land use file has no coastline, so no sea, and doesn't say which basins are
+    dry most of the year.
+
+    Args:
+        bbox (tuple): (north, south, east, west) bounding box in WGS84 degrees.
+        cache_dir (Path): Region cache directory; osm/ and osmnx/ subdirs are
+            created automatically.
+
+    Returns:
+        GeoDataFrame | None: Water areas and coastline lines with ``natural``, ``water``
+        and ``intermittent`` tags, or None when they aren't cached and the download
+        fails.
+    """
+    _configure_osmnx_cache(cache_dir)
+    cache_path = _cache_path(cache_dir, "water", bbox, _WATER_PARAMS)
+    if not cache_path.exists():
+        try:
+            gdf = _download_water(bbox)
+        except InsufficientResponseError:  # nothing mapped here, which is an answer
+            gdf = gpd.GeoDataFrame({"natural": []}, geometry=[], crs="EPSG:4326")
+        except (requests.RequestException, ResponseStatusCodeError) as error:
+            log.warning("Water download failed: %s", error)
+            return None
+        _save_to_gpkg(gdf, cache_path, keep_cols=_WATER_KEEP_COLS)
+    return gpd.read_file(cache_path)
+
+
 def _download_roads(bbox: t.Tuple[float, float, float, float]) -> gpd.GeoDataFrame:
     """Download road network from OSM and convert to a GeoDataFrame of edges.
 
@@ -288,6 +324,25 @@ def _download_building_parts(bbox: t.Tuple[float, float, float, float]) -> gpd.G
     return features[features.geom_type.isin(["Polygon", "MultiPolygon"])]
 
 
+def _download_water(bbox: t.Tuple[float, float, float, float]) -> gpd.GeoDataFrame:
+    """Download water areas and coastline from OSM.
+
+    Args:
+        bbox (tuple): (north, south, east, west) — our internal convention.
+
+    Returns:
+        GeoDataFrame: Areas and lines, with every column of _WATER_KEEP_COLS.
+    """
+    north, south, east, west = bbox
+    with _quick_settings():
+        features = ox.features_from_bbox(
+            bbox=(west, south, east, north), tags=_WATER_PARAMS["tags"]
+        )
+    # A tag nothing in the area has gets no column at all.
+    features = features.reindex(columns=features.columns.union(_WATER_KEEP_COLS))
+    return features[features.geom_type != "Point"]
+
+
 def _download_land_use(bbox: t.Tuple[float, float, float, float]) -> gpd.GeoDataFrame:
     """Download land use features from OSM.
 
@@ -352,7 +407,9 @@ _BUILDING_PARTS_KEEP_COLS: t.List[str] = [
 
 _SERVICE_ROADS_KEEP_COLS: t.List[str] = ["geometry", "service"]
 
-_BRIDGES_KEEP_COLS: t.List[str] = ["geometry", "bridge", "layer"]
+_WATER_KEEP_COLS: t.List[str] = ["geometry", "natural", "water", "intermittent"]
+
+_BRIDGES_KEEP_COLS: t.List[str] =["geometry", "bridge", "layer"]
 
 _ROADS_KEEP_COLS: t.List[str] = [
     "geometry",

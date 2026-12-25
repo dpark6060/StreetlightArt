@@ -8,7 +8,7 @@ import pytest
 
 from streets_at_night.camera.coordinates import create_transformer, feet_to_meters
 from streets_at_night.gpu.camera_panel import CameraPanel
-from streets_at_night.gpu.orbit_camera import OrbitCamera
+from streets_at_night.gpu.orbit_camera import MIN_HEIGHT_M, OrbitCamera
 
 _LAT, _LON = 43.156, -77.608
 
@@ -54,6 +54,30 @@ def test_draw_shows_where_the_camera_is_after_it_moves(panel, orbit):
     assert before["Latitude"] < after["Latitude"] == pytest.approx(_LAT, abs=1e-6)
     assert after["Heading (deg)"] == pytest.approx(0.0, abs=1e-6)
     assert feet_to_meters(after["Altitude (ft)"]) == pytest.approx(1000.0)
+
+
+def test_draw_shows_meters_from_the_ground_beside_the_altitude(panel):
+    # Act
+    with mock.patch("streets_at_night.gpu.camera_panel.imgui", autospec=True) as mock_imgui:
+        for name in ("input_double", "drag_float", "slider_float"):
+            getattr(mock_imgui, name).side_effect = lambda label, value, *a, **k: (False, value)
+        panel._draw(None)
+
+    # Assert
+    mock_imgui.text_disabled.assert_called_once_with("1,000 m from ground")
+
+
+def test_edit_tilt_can_look_at_the_sky(panel, orbit):
+    # Arrange
+    eye = orbit.eye_position()
+
+    # Act
+    _draw(panel, **{"Tilt down (deg)": -30.0})
+    shown = _draw(panel)
+
+    # Assert
+    np.testing.assert_allclose(orbit.eye_position(), eye, atol=1e-6)
+    assert shown["Tilt down (deg)"] == pytest.approx(-30.0)
 
 
 def test_edit_latitude_moves_the_whole_view(panel, orbit):
@@ -152,7 +176,7 @@ def test_set_altitude_does_not_enter_a_hill(ridge_terrain):
     orbit.set_altitude(-100.0)
 
     # Assert
-    assert orbit.get_height_above_ground() > 0.0
+    assert orbit.get_height_above_ground() == pytest.approx(MIN_HEIGHT_M)
 
 
 def test_studio_draws_the_open_camera_panel(orbit, panel, press_command_key, default_scene_config):

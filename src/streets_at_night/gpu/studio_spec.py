@@ -38,6 +38,7 @@ class Field:
         fmt: printf format for the value.
         attr_max: Max attribute for range controls.
         options: Choices for combo controls.
+        vibe_note: As ``UiMeta.vibe_note``: the field does nothing while a vibe is on.
     """
 
     attr: str
@@ -51,6 +52,7 @@ class Field:
     fmt: str = "%.2f"
     attr_max: str = ""
     options: t.Tuple[str, ...] = ()
+    vibe_note: str = ""
 
 
 @dataclass
@@ -396,17 +398,22 @@ POOL_FIELDS: t.List[Field] = [
           "toward LED.", "slider", -3000, 3000, LIGHTS, "K", "%.0f"),
 ]
 
+_VIBE_HAZE_NOTE = "The vibe has its own: View > Vibe > Day or Night > haze."
+
 ATMOSPHERE_FIELDS: t.List[Field] = [
     Field("atmosphere.falloff_distance", "Air clarity",
-          "Distance at which lights dim to ~37% through the air. Lower is hazier.",
+          "Distance at which lights dim to ~37% through the air. Lower is hazier. "
+          "The haze below builds up over it too; a vibe's haze has its own distance.",
           "slider", 1000, 60000, LIGHTS, "m", "%.0f"),
     Field("atmosphere.haze_enabled", "Haze", "Adds the glowing veil of lit air over "
-          "distant ground.", "checkbox", work=RENDER),
-    Field("atmosphere.haze_color", "Haze color", "Color of the veil.", "color", work=RENDER),
+          "distant ground.", "checkbox", work=RENDER, vibe_note=_VIBE_HAZE_NOTE),
+    Field("atmosphere.haze_color", "Haze color", "Color of the veil.", "color", work=RENDER,
+          vibe_note=_VIBE_HAZE_NOTE),
     Field("atmosphere.haze_alpha", "Haze strength", "Strength of the veil.", "int", 0, 255,
-          RENDER),
+          RENDER, vibe_note=_VIBE_HAZE_NOTE),
     Field("atmosphere.horizon_glow_color", "Horizon glow color",
-          "Color of the band of light along the horizon.", "color", work=RENDER),
+          "Color of the band of light along the horizon.", "color", work=RENDER,
+          vibe_note="The band takes the vibe's own horizon color: View > Vibe > Day or Night > sky."),
     Field("atmosphere.horizon_glow_width_px", "Horizon glow width",
           "Height of that band in pixels.", "int", 0, 600, RENDER, "px"),
     Field("atmosphere.horizon_glow_peak_alpha", "Horizon glow strength",

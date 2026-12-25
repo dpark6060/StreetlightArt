@@ -39,8 +39,9 @@ the GPU before the window shows.
 
 ## Camera
 
-The view starts at the config camera. With [terrain](#terrain) on, the camera
-also stays above the ground.
+The view starts at the config camera. It can come down to 6 ft above the ground.
+Buildings don't stop it. Dragging up lowers the camera to the ground or level
+with the pivot; keep dragging and it looks up at the sky from there.
 
 | Input | Action |
 | --- | --- |
@@ -65,10 +66,11 @@ for the config camera, so they can look off from far-orbited views.
 | Streetlights | A submenu per road class (Highway, Highway ramp, Major road, Collector, Residential, Service) with **All pools** (when the class has more than one pool), **Unlit share** (when it has one), and **Pool 0**, **Pool 1**, ... |
 | Commercial | Parking lots, Signs, Storefronts, Wall lights |
 | Cars | Headlights, Taillights, **Traffic** submenu: Density, Speed, Gaps (see [Moving cars](#moving-cars)) |
-| Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs** (colors, shading). **Surface**: Reflectance, how much light walls and roofs catch from nearby streetlights, parking lights and headlights (re-renders live). **Skyline**: real 3D buildings (see [Skyline](#skyline)). Only when the config has `[buildings]` |
-| Ground | Ground and road colors, **Terrain** (on/off, vertical exaggeration; see [Terrain](#terrain)) |
+| Buildings | **Windows** submenu: All buildings (glow, glow fade, fade with distance, max distance) and one item per window style in `[windows.styles]`. **Walls and roofs** (colors, shading). **Outlines and shading**: a faint outline and lighter and darker sides, which set overlapping buildings apart. **Surface**: Reflectance, how much light walls and roofs catch from nearby streetlights, parking lights and headlights (re-renders live). **Skyline**: real 3D buildings (see [Skyline](#skyline)). Only when the config has `[buildings]` |
+| Ground | Ground and road colors, **Terrain** (on/off, vertical exaggeration; see [Terrain](#terrain)), **Water** (see [Water](#water)) |
 | Scene | Ground pools (pool brightness, knee, citywide color shift), Atmosphere, Glow, Grade and sky (exposure, tone map, vignette, stars), **Shimmer** submenu (see [Shimmer](#shimmer)) |
-| View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. **Match export brightness** (see [Matching the export's brightness](#matching-the-exports-brightness)). **Shimmer** (see [Shimmer](#shimmer)). **Moving cars** (see [Moving cars](#moving-cars)). **Vibe** submenu: Vaporwave and Cyberpunk (see [Vibes](#vibes)). **Camera** (see [Camera](#camera)). Session only, not saved, except the settings in the Vibe panels |
+| Weather | All weather (its own colors or a vibe's, and the wind), Rain, Snow, Clouds, Lightning (see [Weather](#weather)) |
+| View | View quality: **Low** point-samples building windows (fast), **High** area-integrates them like the CPU render. **Match export brightness** (see [Matching the export's brightness](#matching-the-exports-brightness)). **Shimmer** (see [Shimmer](#shimmer)). **Moving cars** (see [Moving cars](#moving-cars)). **Moving weather** (see [Weather](#weather)). **Moving water** (see [Water](#water)). **Faster while moving** and its **While moving** submenu (see [Faster while moving](#faster-while-moving)). **Vibe** submenu: Vaporwave and Cyberpunk (see [Vibes](#vibes)). **Camera** (see [Camera](#camera)). Session only, not saved, except the settings in the Vibe panels |
 | Window | Close all panels |
 
 ### Keyboard shortcuts
@@ -106,6 +108,26 @@ With it on, total light is within about 1% of the export's. The picture's mean
 pixel value stays 2 to 4% above the export's, because a small view averages
 light before the tone map instead of after.
 
+### Faster while moving
+
+**View > Faster while moving** (off by default, not saved) draws a lighter picture
+while the camera, cars, water, shimmer or weather move, or for a moment after a
+setting changes. Full quality comes back a quarter second after everything stops. If
+cars or water keep moving, so does the lighter picture. Export is always full quality.
+
+**View > While moving** picks what it leaves out:
+
+- **Smaller picture**: draws at three quarters of the window's size, with Low view
+  quality, and enlarges it. Its **Sharpness** slider (0 to 2, 1 by default, not saved)
+  brings back some of the crispness that costs.
+- **Lights on the GPU**: works out how lights look from a moving camera on the
+  graphics card. The picture is the same.
+- **Buildings in water**: **Full** is the still picture's way. **Fast** is a little
+  coarser. **Flipped** mirrors the picture at the shore, and is finer. Its
+  **Flipped brightness** slider (0.7 by default, not saved) shows only while it is picked.
+
+With or without it, Studio draws the city again only when something changes.
+
 ### Shimmer
 
 **View > Shimmer** (off by default) makes lights shimmer live through the air,
@@ -133,6 +155,50 @@ roads use Residential):
 - **Gaps**: the closest two cars in a lane get, and how bunched traffic is
   (the share of cars following at that distance). Re-places lights.
 
+### Weather
+
+The **Weather** menu has a panel each for rain, snow, clouds and lightning. Each
+has an **On** box, and any of them can be on together. They work with the normal
+look and with every vibe, and Export and `render --gpu` draw them.
+
+- **All weather > Keep its own colors**: off, the weather lies under a vibe, which
+  recolors it. On, it lies over the vibe in its own colors. **Wind** leans the rain
+  and pushes the snow and clouds.
+- **Rain** also darkens the ground and lets it mirror lamps. **Snow** also whitens
+  ground and roofs. Both make the far city fade.
+- **Clouds** are one layer. Height, thickness, coverage, color and darkness are
+  settings. The city lights it from below, and the camera can go above it.
+- **Lightning > Frequency** is flashes per minute. **Bolts** is the share that
+  reach the ground; the rest light up the clouds from inside. Thunder comes 3
+  seconds later for every kilometer. **No flicker** makes each flash one soft swell.
+
+**View > Moving weather** (on by default, not saved) holds the weather still when
+it is off. A still has no lightning unless **Lightning > Strike in exports** picks
+a flash; turn Moving weather off to see that flash.
+
+The settings are saved in the place file ([`[weather]`](../config.md#weather)).
+The thunder is `assets/sounds/thunder_*.ogg`, which is ours:
+`uv run python tools/write_thunder.py` writes it again.
+
+### Water
+
+**Ground > Water > Reflections** (off by default) makes the sea, lakes and rivers
+ripple and reflect the sky, the sun or moon, lit buildings and lamps. Clouds and
+haze cover the sun or moon in the water too. Cars, lightning bolts, falling rain or snow
+and stars don't show in it. Ponds and other water under 0.25 km² (about
+60 acres) stay plain. The first time in a place it downloads the
+water's outlines; if that fails, the status bar says so and the water stays plain.
+
+**Ripple strength** sets how long reflections stretch, **Ripple size** how long the
+ripples are (up to 200 m), **Patch speed** how fast calm and rough spots drift, and **Buildings** and **Lamps** how bright each is in the water. A
+building shows only while it is in the picture.
+
+**View > Moving water** (off by default, not saved) moves the ripples, which loop
+without a jump. Export draws them as they are at that moment, with more rays and so
+less grain than the Low view quality.
+
+The settings are saved in the look ([`[water]`](../config.md#water)).
+
 ### Camera
 
 **View > Camera** opens a panel that follows the camera as you drag, and moves
@@ -140,10 +206,12 @@ it when you edit a value:
 
 - **Camera position**: latitude, longitude and altitude. Coordinates apply on
   Enter and move the whole view. Altitude moves the camera straight up or down
-  while it keeps looking at the same spot.
+  while it keeps looking at the same spot. Beside it is the height above the
+  ground under the camera, in meters.
 - **Looking at**: the ground in the middle of the view. A new coordinate moves
   the view there.
-- **Direction**: heading, tilt and field of view.
+- **Direction**: heading, tilt and field of view. Tilt turns the camera where it
+  stands, from 89 degrees down to 89 up (negative).
 
 Coordinates farther from the city than the config's `camera.far` are refused.
 **Revert** goes back to the view the panel was opened on. The camera isn't part
@@ -151,34 +219,52 @@ of Undo, and Save doesn't write it.
 
 ### Vibes
 
-**View > Vibe** has two looks that recolor the finished picture, each with its
-own panel and song:
+**View > Vibe** has looks that recolor the finished picture, each with its own
+panel, song, day and night:
 
 - **Vaporwave**: indigo ground and buildings, pink streetlights, purple haze,
-  and a purple sky with a huge sun on the horizon.
-- **Cyberpunk**: navy buildings, cyan and orange streets, a dark blue sky, and
-  half the lit windows in red, orange, magenta or cyan.
+  and a purple sky with a huge sun on the horizon. Opens on day.
+- **Cyberpunk**: navy buildings, cyan and orange streets, a dark blue sky with a
+  moon, and half the lit windows in red, orange, magenta or cyan. Opens on night.
 
 The **On** box at the top of a panel (off by default) switches its look on and
 the other one off. Export draws it too while it is on; `render` and
 `render --gpu` never do.
 
-The settings under it are saved with the look ([`[vaporwave]` and `[cyberpunk]`](../config.md#vaporwave-and-cyberpunk)),
+**Night** swaps the sun for the moon, and the sky and haze with it. Day and night
+keep their own settings. The city stays lit as it is: the sun and moon cast no
+light on it.
+
+The settings, Night included, are saved with the look ([`[vibes.<name>]`](../config.md#vibesname)),
 and Undo and Revert work on them. The On box is not saved.
 
 | Group | Settings |
 | --- | --- |
-| Sun | Opacity (0 hides it, as in Cyberpunk), Left / right (0 is where the config camera faces), Down / up, Size, Glow, and its colors |
-| Light filter | Filter strength (0 keeps the city's own colors), brightness into the filter, where warm lights split from cool ones, and the color each brightness turns into |
+| Day > Sun | Opacity (0 hides it), Left / right (0 is where the config camera faces), Down / up, Size, Glow, and its colors |
+| Night > Moon | The same, with one Tint, and Phase: new at 0, waxing to full in the middle, waning to new at 1. The glow follows the phase. Surface sets how dark its seas are: 0 is a plain disc |
+| Day sky, Night sky | Three gradient colors, how high the gradient reaches, Stars |
+| Day haze, Night haze | Amount, Distance, near and far color, and Sun/moon in haze: how much the haze hides the disc near the horizon and glows in its color, over the sky and the far city. 0 turns both off; Amount scales it |
+| Light filter | Filter strength (0 keeps the city's own colors), brightness into the filter, where warm lights split from cool ones, the color each brightness turns into, and the color of the building outlines (their strength and width are under Buildings > Outlines and shading) |
 | Neon windows | Share of the lit windows in sign colors, their brightness, and the four colors |
-| Sky | Three gradient colors, how high the gradient reaches, Stars |
-| Haze | Amount, Distance, near and far color |
 | Whole picture | Hue shift, Saturation, Contrast, Brightness |
+
+To add a vibe, define a `Vibe` in `config/vibes.py` (name, description, song,
+starting settings) and list it in `VIBES`. Studio does the rest.
 
 Vaporwave loops `assets/music/Home - Resonance.mp3`, which is copyrighted and
 ignored by git; without the file it is silent. Cyberpunk loops
 `assets/music/Night Grid.ogg`, which is ours: `uv run python tools/write_night_grid.py`
 writes it again after a change to the notes or sounds in that script.
+
+The moon's surface is `assets/images/moon_map.png`, which git ignores because the
+picture it's made from can't be passed on; without the file the moon is a plain
+disc. `uv run python tools/write_moon_map.py <picture.png>` makes it from any
+picture of the full moon on a transparent background.
+
+The other menus act on a vibe as they do on the normal look. The few settings a
+vibe has its own of are grayed out while one is on, and their tooltips say where
+the vibe's are: haze on/off, strength and color, horizon glow color, and outline
+color.
 
 ## Settings panels
 
@@ -198,7 +284,9 @@ TOML gets its own menu item with no code change. The menu catalog is
 
 The status bar along the bottom shows the status (Ready, waiting, re-placing,
 rebuilding, saved, undid, exported, or a failure message), fps, the view
-quality, and the camera controls.
+quality, and the camera controls. Background work has a progress bar there:
+with a count while 3D buildings or lidar load, and a sliding block where there is
+nothing to count (landmarks, re-placing lights, rebuilding geometry).
 
 ### Undo and Revert
 
@@ -247,7 +335,7 @@ most ramps, still pick per segment.
 
 **Ground > Terrain** turns real ground elevation on and off and sets the vertical exaggeration ([`[terrain]`](../config.md#terrain)). The ground, roads, buildings, and lights then follow the hills, hills hide what's behind them, and bridges rise over what they cross. A change rebuilds the geometry in the background like a color edit. The first time a place turns terrain on, the elevation tiles download (about 10 MB), which takes longer. Heights are meters above sea level, so the ground rises toward the camera; you may need to raise the camera altitude in the config.
 
-With terrain on, the pivot is the ground at the center of the view and follows the ground as you pan. The camera stays at least one near-plane distance (`camera.near`) above the ground: where an orbit or zoom would enter a hill, it rides over it. A camera that opens lower than that starts where it is and gains the clearance as it climbs. Studio still opens at the config camera, unless that camera is under the ground, in which case it opens above it.
+With terrain on, the pivot is the ground at the center of the view and follows the ground as you pan. The camera stays at least 6 ft above the ground: where an orbit or zoom would enter a hill, it rides over it. A camera that opens lower than that starts where it is and gains the clearance as it climbs. Studio still opens at the config camera, unless that camera is under the ground, in which case it opens above it.
 
 ### Skyline
 
@@ -258,8 +346,8 @@ Turn it off to go back to plain boxes everywhere. **Only taller than** (30 m,
 about 10 stories) picks which buildings get their real shape; the rest stay
 boxes. It goes by the surveyed height, because OSM lists many towers as a few
 meters high. The low parts of a tall building count as tall. They load
-in the background and appear when they arrive; the status bar says what is
-loading. Moving the view by a quarter of the **Radius** loads what is around the
+in the background and appear when they arrive; the status bar shows what is
+loading and how far it is. Moving the view by a quarter of the **Radius** loads what is around the
 new place. Everything loaded stays until Studio closes, and downloads are cached.
 
 Only the drawn buildings change. Streetlights, parking lots, signs and wall

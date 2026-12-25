@@ -13,6 +13,7 @@ redone in the background while the last frame stays on screen.
 """
 
 import copy
+import dataclasses
 import functools
 import random
 import threading
@@ -31,17 +32,23 @@ from ..camera.coordinates import create_transformer
 from ..config.paths import compute_origin
 from ..config.schema import SceneConfig
 from ..config.ui_meta import GEOMETRY, LIGHTS, PLACEMENT, WINDOWS
-from ..config.vibe_schema import NeonConfig
+from ..config.vibe_schema import VibeConfig
+from ..config.vibes import VIBES, Vibe
 from ..devmode.config_writer import write_config
+from ..models.water import Water
 from ..placement.scene_builder import populate_lights
 from ..scene.traffic import TRAFFIC_CLASSES, get_speeds
-from ..scene_loader import load_terrain
+from ..scene.weather_motion import WeatherMoment
+from ..scene_loader import load_ground
 from .camera_panel import CameraPanel
 from .city_buffers import build_city_geometry
 from .city_view import CityView
+from .live_picture import FULL_QUALITY, ChangeWatch, LivePicture, MovingQuality
+from .live_weather import LiveWeather
 from .orbit_camera import OrbitCamera
 from .renderer import get_device
 from .skyline_loader import SkylineLoader
+from .song_player import SongPlayer
 from .studio_menus import get_studio_entries
 from .studio_spec import max_work
 from .ui.history import EditHistory
@@ -50,7 +57,8 @@ from .ui.popouts import PopoutManager
 from .ui.registry import PanelEntry
 from .ui.save_dialog import SaveConfigDialog
 from .ui.shortcuts import MenuAction, Shortcut, draw_action_menu, get_shortcut_actions
-from .vibes import SONG_PATHS, SongPlayer
+from .ui.widgets import draw_progress
+from .water_frame import MirrorKind
 
 _WINDOW_SIZE: t.Tuple[int, int] = (1600, 900)
 
@@ -88,13 +96,49 @@ _MOVING_CARS_TIP: str = (
     "saved, and Export shows every car where it starts."
 )
 
+_MOVING_WEATHER_LABEL: str = "Moving weather"
+_MOVING_WEATHER_TIP: str = (
+    "Rain, snow and clouds move, and lightning strikes. Off holds everything still, "
+    "with the strike an export shows. Settings are in Weather. View only: not saved."
+)
+
+_MOVING_WATER_LABEL: str = "Moving water"
+_MOVING_WATER_TIP: str = (
+    "Ripples run over the water. Settings are in Ground > Water. View only: not saved; "
+    "Export shows the ripples as they are now."
+)
+
+_FASTER_LABEL: str = "Faster while moving"
+_FASTER_TIP: str = (
+    "Draw a lighter picture while the camera, cars, water, shimmer or weather move, or a "
+    "setting changes. Full quality comes back when they stop. What it leaves out is in "
+    "While moving. View only: not saved, and Export is always full quality."
+)
+_SMALLER_LABEL: str = "Smaller picture"
+_SMALLER_TIP: str = "Draw at three quarters of the window's size, with Low view quality, and enlarge."
+_SHARPNESS_LABEL: str = "Sharpness"
+_SHARPNESS_TIP: str = "Sharpens the enlarged picture. 0 leaves it soft. Not saved."
+_SHARPNESS_RANGE: t.Tuple[float, float] = (0.0, 2.0)
+_GPU_LIGHTS_LABEL: str = "Lights on the GPU"
+_GPU_LIGHTS_TIP: str = (
+    "Let the graphics card work out how lights look from a moving camera. The picture is "
+    "the same."
+)
+_MIRROR_TIPS: t.Dict[MirrorKind, str] = {
+    MirrorKind.FULL: "As in the still picture.",
+    MirrorKind.FAST: "Few rays that each stand for many: coarser glitter, a little dimmer.",
+    MirrorKind.FLIPPED: "The picture flipped at the shore, then moved to where buildings stand: "
+                        "fine glitter, with a brightness of its own.",
+}
+_FLIPPED_BRIGHTNESS_LABEL: str = "Flipped brightness"
+_FLIPPED_BRIGHTNESS_TIP: str = (
+    "How bright buildings are in the flipped water, times Ground > Water > Buildings. "
+    "Not saved."
+)
+_FLIPPED_BRIGHTNESS_RANGE: t.Tuple[float, float] = (0.1, 1.5)
+
 # View > Vibe: looks laid over the whole picture, one panel each.
 _VIBE_MENU: t.Tuple[str, ...] = ("Vibe",)
-# Each vibe's name in SceneConfig and what it looks like.
-_VIBES: t.Dict[str, str] = {
-    "vaporwave": "Pink and indigo, with a huge sun on the horizon.",
-    "cyberpunk": "Navy blocks, cyan and orange streets, and neon windows.",
-}
 _VIBE_TIP: str = (
     " Plays a song, and turns the other vibe off. Export draws it while it is on. "
     "Save keeps the settings below, but not this switch."
@@ -161,9 +205,16 @@ class _Job:
         return not self._thread.is_alive()
 
 
-def _revert_vibe(name: str, config: SceneConfig, saved: SceneConfig) -> t.List[str]:
+def _revert_vibe(vibe: Vibe, config: SceneConfig, saved: SceneConfig) -> t.List[str]:
     """Copy a vibe's settings back from saved."""
-    return revert_inspector(getattr(config, name), getattr(saved, name))
+    return revert_inspector(config.vibes[vibe.name], saved.vibes[vibe.name])
+
+
+def _get_water_problem(config: SceneConfig, water: t.Optional[Water]) -> str:
+    """Why water that is switched on isn't there, or "" when nothing is wrong."""
+    if config.water.enabled and water is None:
+        return "Couldn't download the water's outlines; switch Reflections off and on to retry"
+    return ""
 
 
 class StudioApp:
@@ -184,8 +235,17 @@ class StudioApp:
         self._start_time = time.perf_counter()       # the shimmer clock's zero
         self._car_travel: t.Optional[np.ndarray] = None  # meters driven per traffic class; None = parked
         self._last_drive_time = 0.0
-        self._vibe = ""                              # name of the View > Vibe look that is on; session only
+        self._weather_moves = True                   # View > Moving weather; session only
+        self._weather = LiveWeather(config.seed, scene.camera.target[:2])
+        self._water_moves = False                    # View > Moving water; session only
+        self._water_time = 0.0                       # seconds the ripples have moved
+        self._patch_m = 0.0                          # meters its calm patches have drifted
+        self._last_water_time = 0.0
+        self._vibe: t.Optional[Vibe] = None          # the View > Vibe look that is on; session only
         self._song = SongPlayer()
+        self._moving_quality = MovingQuality()       # View > Faster while moving
+        self._change_watch = ChangeWatch()
+        self._revision = 0                           # counts changes to settings and geometry
         self._popouts = PopoutManager()
         self._history = EditHistory(config, _UNDO_LIMIT)
         self._save_dialog = SaveConfigDialog()
@@ -202,10 +262,12 @@ class StudioApp:
         self._context = self._canvas.get_context("wgpu")
         self._format = self._context.get_preferred_format(device.adapter)
         self._context.configure(device=device, format=self._format)
+        self._picture = LivePicture(device, self._format)
         self._status = "Uploading city..."
-        terrain = load_terrain(config, scene.camera, cache_dir)
-        self._view = CityView(scene, config, self._format, terrain, device)
-        self._status = "Ready"
+        ground = load_ground(config, scene.camera, cache_dir)
+        self._view = CityView(
+            scene, config, self._format, ground.terrain, device, ground.water)
+        self._status = _get_water_problem(config, ground.water) or "Ready"
         self._imgui = ImguiRenderer(device, self._canvas)
         # Settings panels dock together into tabbed groups when dragged onto each other.
         imgui.get_io().config_flags |= imgui.ConfigFlags_.docking_enable
@@ -215,7 +277,7 @@ class StudioApp:
         self._orbit = OrbitCamera.from_camera(
             cam, cam.near * _MIN_DISTANCE_NEAR_MULT, cam.far * _MAX_DISTANCE_FAR_MULT
         )
-        self._orbit.set_terrain(terrain)
+        self._orbit.set_terrain(ground.terrain)
         self._camera_panel = CameraPanel(
             self._orbit, create_transformer(*compute_origin(config)), cam.far)
         self._skyline = SkylineLoader(scene, config, cache_dir)
@@ -231,6 +293,7 @@ class StudioApp:
             loop.run()
         finally:
             self._song.stop()
+            self._weather.stop()
 
     # ------------------------------------------------------------------
     # Frame
@@ -248,15 +311,46 @@ class StudioApp:
         self._poll_jobs()
         self._poll_save_dialog()
         target = self._context.get_current_texture().create_view()
-        high_quality = _VIEW_QUALITIES[self._view_quality] == "High"
-        reference_width = self._export_size()[0] if self._match_export else None
-        shimmer_time = time.perf_counter() - self._start_time if self._shimmer else None
-        self._view.draw(
-            self._camera(width, height), target, (width, height), high_quality, reference_width,
-            shimmer_time, self._drive_cars(), self._get_vibe(),
-        )
+        self._draw_city((width, height))
+        self._picture.show(target)
         self._imgui.render()
         self._frame_times = [*self._frame_times[-29:], time.perf_counter()]
+
+    def _draw_city(self, window: t.Tuple[int, int]) -> None:
+        """Draw the city for a window of this size, unless the last picture still shows it."""
+        reference_width = self._export_size()[0] if self._match_export else None
+        shimmer_time = time.perf_counter() - self._start_time if self._shimmer else None
+        camera = self._camera(*window)
+        car_travel = self._drive_cars()
+        self._move_water()
+        weather = self._get_weather(camera)
+        shown = (
+            tuple(camera.position), tuple(camera.target), camera.fov_deg, window,
+            self._view_quality, reference_width, shimmer_time,
+            None if car_travel is None else tuple(car_travel),
+            self._vibe and self._vibe.name,
+            (self._water_time, self._patch_m) if self._config.water.enabled else None,
+            self._get_weather_clock(), self._revision,
+        )
+        is_lighter = self._change_watch.is_moving(shown) and self._moving_quality.is_on
+        quality = self._moving_quality if is_lighter else FULL_QUALITY
+        size = quality.get_size(window)
+        if not self._picture.needs((shown, dataclasses.astuple(quality))):
+            return
+        high_quality = _VIEW_QUALITIES[self._view_quality] == "High"
+        if size != window:
+            high_quality = False
+            reference_width = reference_width or window[0]  # as bright as at full size
+        self._view.draw(
+            camera, self._picture.get_view(size, quality.sharpness), size, high_quality, reference_width,
+            shimmer_time, car_travel, self._get_vibe_config(), weather, self._water_time,
+            quality.mirror, quality.lights_on_gpu, quality.mirror_brightness, self._patch_m,
+        )
+
+    def _get_weather_clock(self) -> t.Optional[float]:
+        """The time while weather moves in the picture, or None while it doesn't."""
+        moves = self._weather_moves and self._config.weather.is_on
+        return time.perf_counter() if moves else None
 
     def _drive_cars(self) -> t.Optional[np.ndarray]:
         """Move the cars on by the time since the last frame; None while they are parked.
@@ -277,20 +371,49 @@ class StudioApp:
         self._last_drive_time = time.perf_counter()
         self._car_travel = np.zeros(len(TRAFFIC_CLASSES)) if self._car_travel is None else None
 
-    def _get_vibe(self) -> t.Optional[NeonConfig]:
-        """Settings of the vibe that is on, or None."""
-        return getattr(self._config, self._vibe) if self._vibe else None
+    def _get_weather(self, camera: Camera) -> WeatherMoment:
+        """The weather now: moved on by the time since the last frame, or held still."""
+        if not self._weather_moves:
+            return self._view.get_still_weather(self._weather.motion)
+        moment = self._weather.advance(self._config.weather, camera)
+        if self._weather.problem:
+            self._status = self._weather.problem
+        return moment
 
-    def _toggle_vibe(self, name: str) -> None:
+    def _toggle_weather(self) -> None:
+        """Hold the weather still, or let it move on from there."""
+        self._weather_moves = not self._weather_moves
+        self._weather.stop()
+
+    def _move_water(self) -> None:
+        """Move the ripples and patches on by the time since the last frame, unless held still."""
+        if not self._water_moves:
+            return
+        now = time.perf_counter()
+        step = now - self._last_water_time
+        self._last_water_time = now
+        self._water_time += step * self._config.water.speed
+        self._patch_m += step * self._config.water.patch_speed
+
+    def _toggle_water(self) -> None:
+        """Hold the water still, or let it move on from there."""
+        self._water_moves = not self._water_moves
+        self._last_water_time = time.perf_counter()
+
+    def _get_vibe_config(self) -> t.Optional[VibeConfig]:
+        """Settings of the vibe that is on, or None."""
+        return None if self._vibe is None else self._config.vibes[self._vibe.name]
+
+    def _toggle_vibe(self, vibe: Vibe) -> None:
         """Switch a vibe and its song on, in place of any other, or off."""
-        if self._vibe == name:
-            self._vibe = ""
+        if self._vibe is vibe:
+            self._vibe = None
             self._song.stop()
             return
-        self._vibe = name
-        problem = self._song.start(SONG_PATHS[name])
+        self._vibe = vibe
+        problem = self._song.start(vibe.song)
         if problem:
-            self._status = f"{name.capitalize()}, {problem}"
+            self._status = f"{vibe.label}, {problem}"
 
     # ------------------------------------------------------------------
     # Menus, panels, status bar
@@ -298,7 +421,7 @@ class StudioApp:
 
     def _draw_ui(self) -> None:
         """Menu bar, open settings panels, status bar; records and routes every edit."""
-        entries = get_studio_entries(self._config)
+        entries = get_studio_entries(self._config, vibe_on=self._vibe is not None)
         view_panels = [self._camera_panel.entry, *self._get_vibe_entries()]
         file_actions, edit_actions = self._file_actions(), self._edit_actions()
         picked = get_shortcut_actions(file_actions + edit_actions)
@@ -343,20 +466,18 @@ class StudioApp:
         """The panels under View > Vibe."""
         return [
             PanelEntry(
-                _VIBE_MENU, name.capitalize(), functools.partial(self._draw_vibe_panel, name),
-                functools.partial(_revert_vibe, name),
+                _VIBE_MENU, vibe.label, functools.partial(self._draw_vibe_panel, vibe),
+                functools.partial(_revert_vibe, vibe),
             )
-            for name in _VIBES
+            for vibe in VIBES
         ]
 
-    def _draw_vibe_panel(self, name: str, config: SceneConfig) -> t.List[str]:
+    def _draw_vibe_panel(self, vibe: Vibe, config: SceneConfig) -> t.List[str]:
         """The switch, then the vibe's settings; returns the work tag of each edit."""
-        if imgui.checkbox("On", self._vibe == name)[0]:
-            self._toggle_vibe(name)
-        imgui.set_item_tooltip(_VIBES[name] + _VIBE_TIP)
-        # The first group, the sun, starts unfolded.
-        imgui.set_next_item_open(True, imgui.Cond_.appearing)
-        return draw_inspector(getattr(config, name), name)
+        if imgui.checkbox("On", self._vibe is vibe)[0]:
+            self._toggle_vibe(vibe)
+        imgui.set_item_tooltip(vibe.description + _VIBE_TIP)
+        return draw_inspector(config.vibes[vibe.name], vibe.name)
 
     def _draw_view_menu(self, panels: t.List[PanelEntry]) -> None:
         if not imgui.begin_menu("View"):
@@ -381,9 +502,60 @@ class StudioApp:
         if imgui.menu_item_simple(_MOVING_CARS_LABEL, selected=self._car_travel is not None):
             self._toggle_cars()
         imgui.set_item_tooltip(_MOVING_CARS_TIP)
+        if imgui.menu_item_simple(
+            _MOVING_WEATHER_LABEL, selected=self._weather_moves, enabled=self._config.weather.is_on
+        ):
+            self._toggle_weather()
+        imgui.set_item_tooltip(_MOVING_WEATHER_TIP)
+        if imgui.menu_item_simple(
+            _MOVING_WATER_LABEL, selected=self._water_moves, enabled=self._config.water.enabled
+        ):
+            self._toggle_water()
+        imgui.set_item_tooltip(_MOVING_WATER_TIP)
+        imgui.separator()
+        self._draw_moving_quality_items()
         imgui.separator()
         self._popouts.draw_menus(panels, self._config)
         imgui.end_menu()
+
+    def _draw_moving_quality_items(self) -> None:
+        """The switch for a lighter picture while something moves, and what it leaves out."""
+        quality = self._moving_quality
+        if imgui.menu_item_simple(_FASTER_LABEL, selected=quality.is_on):
+            quality.is_on = not quality.is_on
+        imgui.set_item_tooltip(_FASTER_TIP)
+        if not imgui.begin_menu("While moving", quality.is_on):
+            return
+        if imgui.menu_item_simple(_SMALLER_LABEL, selected=quality.is_smaller):
+            quality.is_smaller = not quality.is_smaller
+        imgui.set_item_tooltip(_SMALLER_TIP)
+        if quality.is_smaller:
+            self._draw_moving_slider(
+                "smaller_sharpness", _SHARPNESS_LABEL, _SHARPNESS_TIP, _SHARPNESS_RANGE)
+        if imgui.menu_item_simple(_GPU_LIGHTS_LABEL, selected=quality.lights_on_gpu):
+            quality.lights_on_gpu = not quality.lights_on_gpu
+        imgui.set_item_tooltip(_GPU_LIGHTS_TIP)
+        imgui.separator_text("Buildings in water")
+        for kind, tooltip in _MIRROR_TIPS.items():
+            if imgui.menu_item_simple(kind.value, selected=kind is quality.mirror):
+                quality.mirror = kind
+            imgui.set_item_tooltip(tooltip)
+        if quality.mirror is MirrorKind.FLIPPED:
+            self._draw_moving_slider(
+                "flipped_brightness", _FLIPPED_BRIGHTNESS_LABEL, _FLIPPED_BRIGHTNESS_TIP,
+                _FLIPPED_BRIGHTNESS_RANGE)
+        imgui.end_menu()
+
+    def _draw_moving_slider(
+        self, name: str, label: str, tooltip: str, limits: t.Tuple[float, float]
+    ) -> None:
+        """A slider for a MovingQuality field; dragging it shows the lighter picture."""
+        changed, value = imgui.slider_float(
+            label, getattr(self._moving_quality, name), *limits, "%.2f")
+        imgui.set_item_tooltip(tooltip)
+        if changed:
+            setattr(self._moving_quality, name, value)
+            self._revision += 1
 
     def _draw_window_menu(self) -> None:
         if not imgui.begin_menu("Window"):
@@ -393,7 +565,7 @@ class StudioApp:
         imgui.end_menu()
 
     def _draw_status_bar(self) -> None:
-        """Status, fps and view quality in a strip along the bottom edge."""
+        """Status, progress of background work, fps and view quality along the bottom edge."""
         viewport = imgui.get_main_viewport()
         height = imgui.get_frame_height_with_spacing()
         bottom = viewport.work_pos.y + viewport.work_size.y
@@ -403,8 +575,17 @@ class StudioApp:
         busy = self._job is not None or self._pending
         imgui.text_colored(_BUSY_COLOR if busy else _READY_COLOR, self._status)
         imgui.same_line()
-        if self._skyline.status:
-            imgui.text_colored(_BUSY_COLOR, f"  {self._skyline.status}")
+        if self._job is not None:
+            draw_progress()
+            imgui.same_line()
+        loading = self._skyline.progress
+        if loading is not None:
+            imgui.text_colored(_BUSY_COLOR, f"  {loading.label}")
+            imgui.same_line()
+            draw_progress(loading.done, loading.total)
+            imgui.same_line()
+        elif self._skyline.error:
+            imgui.text_colored(_BUSY_COLOR, f"  {self._skyline.error}")
             imgui.same_line()
         view = _VIEW_QUALITIES[self._view_quality]
         if self._match_export:
@@ -426,6 +607,7 @@ class StudioApp:
         """Send this frame's edits to the cheapest work that covers them."""
         if not edits:
             return
+        self._revision += 1
         if LIGHTS in edits:
             self._view.refresh_lights()
         if WINDOWS in edits:
@@ -463,26 +645,29 @@ class StudioApp:
             self._job = _Job(GEOMETRY, lambda: self._build_geometry(snapshot))
 
     def _build_geometry(self, config: SceneConfig) -> t.Any:
-        """Static geometry a config asks for, on its terrain (runs on a job thread).
+        """Static geometry a config asks for, on its ground (runs on a job thread).
 
-        Terrain comes from the cache after the first download, so a color edit
-        doesn't wait on it.
+        Terrain and water come from the cache after the first download, so a
+        color edit doesn't wait on them.
         """
-        terrain = load_terrain(config, self._scene.camera, self._cache_dir)
+        ground = load_ground(config, self._scene.camera, self._cache_dir)
         scene = copy.copy(self._scene)
         scene.buildings = self._skyline.get_buildings(config)
-        return build_city_geometry(scene, config, terrain)
+        return build_city_geometry(scene, config, ground.terrain, ground.water)
 
     def _finish_job(self, job: _Job) -> None:
         if job.error is not None:
             self._status = f"Failed: {job.error}"
             return
+        problem = ""
+        self._revision += 1
         if job.kind == PLACEMENT:
             self._view.set_lights(*job.result)
         else:
             self._view.set_geometry(job.result)
             self._orbit.set_terrain(job.result.terrain)
-        self._status = "Ready" if not self._pending else self._status
+            problem = _get_water_problem(self._config, job.result.water)
+        self._status = (problem or "Ready") if not self._pending else self._status
 
     def _undo(self) -> None:
         """Take back the newest change and redo the work it caused."""
@@ -516,7 +701,9 @@ class StudioApp:
 
     def _export(self) -> None:
         size = self._export_size()
-        image = self._view.render_image(self._camera(*size), size, vibe=self._get_vibe())
+        image = self._view.render_image(
+            self._camera(*size), size, vibe=self._get_vibe_config(), motion=self._weather.motion,
+            water_time=self._water_time, patch_m=self._patch_m)
         region = self._config.region_name or "city"
         out = Path("output") / f"{region}_studio_{time.strftime('%Y%m%d_%H%M%S')}.png"
         out.parent.mkdir(parents=True, exist_ok=True)

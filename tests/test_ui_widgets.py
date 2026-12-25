@@ -2,10 +2,11 @@
 """Tests for the shared ImGui widgets, drawn in a headless ImGui frame (no GPU)."""
 
 import pytest
+from imgui_bundle import imgui
 
 from streets_at_night.config.schema import ColorPoolConfig
 from streets_at_night.config.ui_meta import RENDER, UiMeta
-from streets_at_night.gpu.ui.widgets import draw_widget
+from streets_at_night.gpu.ui.widgets import draw_progress, draw_widget
 
 _META = UiMeta("Label", "What it does.", 0.0, 10.0, RENDER, "m", "%.2f", "", ("a", "b"))
 
@@ -42,6 +43,16 @@ def test_draw_widget_value_above_slider_range_is_not_clamped(imgui_frame):
     # Assert
     assert not changed
     assert new == 25.0
+
+
+@pytest.mark.parametrize("done, total", [(0, 0), (0, 80), (80, 80)])
+def test_draw_progress_is_one_text_line_high(imgui_frame, done, total):
+    """It must fit in the status bar, whether or not the total is known."""
+    # Act
+    draw_progress(done, total)
+
+    # Assert
+    assert imgui.get_item_rect_size().y == pytest.approx(imgui.get_text_line_height())
 
 
 def test_draw_widget_unknown_control_raises(imgui_frame):

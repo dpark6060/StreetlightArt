@@ -2,7 +2,7 @@
 // view, in the records sprites.wgsl and city_decals.wgsl read, plus how many
 // there are for the indirect draws. The motion is scene/traffic.get_car_poses;
 // the light values are gpu/light_table.evaluate. Layouts of CarFrame, Point, Lane
-// and Car must match gpu/car_buffers.py.
+// and Car must match gpu/car_buffers.py. Needs city_light_records.wgsl.
 
 struct CarFrame {
     view_proj: mat4x4<f32>,
@@ -64,11 +64,6 @@ const WALL_SLOPE: f32 = 0.15;
 // centers; they fade out between the two.
 const POOL_GONE_PX: f32 = 0.75;
 const POOL_FULL_PX: f32 = 1.5;
-// gpu/light_table.py _CORE_EDGE_PX2.
-const CORE_EDGE_PX2: f32 = 1.0 / 12.0;
-// glow_match covers glows from 2^LO px in steps of 1 / STEPS octaves.
-const GLOW_MATCH_LO: f32 = -2.0;
-const GLOW_MATCH_STEPS: f32 = 32.0;
 
 fn ground_height(xy: vec2<f32>) -> f32 {
     let last = vec2<i32>(textureDimensions(heights)) - vec2<i32>(1);
@@ -131,52 +126,14 @@ fn surface_height(pose: Pose, xy: vec2<f32>, across: f32) -> f32 {
     return ground_height(xy);
 }
 
-fn is_in_view(center: vec3<f32>, radius: f32) -> bool {
-    for (var i = 0; i < 5; i = i + 1) {
-        if (dot(cf.planes[i].xyz, center) + cf.planes[i].w < -radius) {
-            return false;
-        }
-    }
-    return true;
-}
-
 fn write_sprite(position: vec3<f32>, color: vec3<f32>, glow_m: f32, brightness: f32, distance: f32) {
     if (brightness < cf.air.z) {
         return;
     }
-    let to_px = cf.camera.w / distance;
-    var core_px = max(1.0, cf.sizes.x * to_px * brightness);
-    var core = brightness;
-    var glow_px = glow_m * (1.0 + distance * cf.air.y) * to_px;
-    glow_px = select(glow_px, 0.0, glow_px < cf.sizes.y);
-    var peak = cf.air.w * brightness;
-    if (cf.sizes.w > 0.0) {  // light_table._match_reference_frame
-        let scale = cf.view.z;
-        let drawn = max(1.0, core_px * scale);
-        core *= scale * scale * (core_px * core_px + CORE_EDGE_PX2) / (drawn * drawn + CORE_EDGE_PX2);
-        core_px = drawn;
-        if (glow_px > 0.0) {
-            let place = clamp(
-                (log2(glow_px) - GLOW_MATCH_LO) * GLOW_MATCH_STEPS, 0.0,
-                f32(arrayLength(&glow_match)) - 1.001);
-            let below = u32(place);
-            peak *= scale * scale * mix(glow_match[below], glow_match[below + 1u], fract(place));
-            glow_px *= scale;
-        }
-    }
-
-    // Off screen, glow and shimmer included? sprites.wgsl sizes its quads the same way.
-    let clip = cf.view_proj * vec4<f32>(position, 1.0);
-    if (clip.w <= 0.0) {
+    let look = get_look(cf.sizes.x, glow_m, brightness, distance);
+    if (!is_lamp_in_view(position, look)) {
         return;
     }
-    let widest = floor(max(cf.view.x, cf.view.y) / 2.0);
-    let extent = max(floor(core_px) + 2.0, min(floor(glow_px * cf.sizes.z) + 2.0, widest)) + cf.view.w + 2.0;
-    let edge = vec2<f32>(1.0) + 2.0 * extent / cf.view.xy;
-    if (any(abs(clip.xy / clip.w) > edge)) {
-        return;
-    }
-
     let o = atomicAdd(&draws[1], 1u) * SPRITE_FLOATS;
     sprites[o] = position.x;
     sprites[o + 1u] = position.y;
@@ -185,10 +142,10 @@ fn write_sprite(position: vec3<f32>, color: vec3<f32>, glow_m: f32, brightness: 
     sprites[o + 4u] = color.r;
     sprites[o + 5u] = color.g;
     sprites[o + 6u] = color.b;
-    sprites[o + 7u] = core_px;
-    sprites[o + 8u] = core;
-    sprites[o + 9u] = glow_px;
-    sprites[o + 10u] = peak;
+    sprites[o + 7u] = look.core_px;
+    sprites[o + 8u] = look.core;
+    sprites[o + 9u] = look.glow_px;
+    sprites[o + 10u] = look.peak;
     sprites[o + 11u] = 0.0;
 }
 

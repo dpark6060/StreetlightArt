@@ -6,7 +6,9 @@ The user's TOML only needs to override values they want to change.
 
 from dataclasses import asdict
 
-from .vibe_schema import build_cyberpunk
+from .vibes import build_vibe_configs
+from .water_schema import WaterConfig
+from .weather_schema import WeatherConfig
 
 
 DEFAULTS: dict = {
@@ -578,14 +580,23 @@ DEFAULTS: dict = {
         "enabled": False,
         "vertical_exaggeration": 1.0,
     },
+    # Here as well as in SceneConfig, so a file can set a few of a vibe's settings.
+    "vibes": {name: asdict(config) for name, config in build_vibe_configs().items()},
     # Real 3D buildings around the view's center (GPU renderer only).
-    # Its values differ from NeonConfig's own, which a file that sets only a few would get.
-    "cyberpunk": asdict(build_cyberpunk()),
     "skyline": {
         "enabled": False,
         "min_height_m": 30.0,
         "radius_km": 3.0,
         "lidar": True,
+    },
+    # Off until switched on (GPU renderer only).
+    "weather": asdict(WeatherConfig()),
+    "water": asdict(WaterConfig()),
+    "relief": {
+        "outline": 0.35,
+        "outline_width_px": 1.0,
+        "side_shading": 0.4,
+        "color": "#8C96AA",
     },
     "stars": {
         "stars_enabled": False,
@@ -663,6 +674,8 @@ DEFAULTS: dict = {
     "windows": {
         "glow_m": 0.5,
         "glow_fade_px": [4.0, 12.0],
+        "wall_glow": 0.4,
+        "wall_glow_reach_m": 25.0,
         "extinction_strength": 1.0,
         "max_distance_m": 6000.0,
         "styles": {

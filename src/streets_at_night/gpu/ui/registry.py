@@ -44,6 +44,7 @@ def inspector_entry(
     menu_path: tuple[str, ...],
     label: str,
     get_target: t.Callable[[SceneConfig], t.Any],
+    vibe_on: bool = False,
 ) -> PanelEntry:
     """An entry whose panel is the inspector over one config dataclass.
 
@@ -51,6 +52,7 @@ def inspector_entry(
         menu_path: Menus leading to the item.
         label: Item label.
         get_target: Finds the dataclass instance to edit in a config.
+        vibe_on: Gray out the fields that do nothing while a vibe is on.
 
     Returns:
         The entry.
@@ -59,7 +61,7 @@ def inspector_entry(
     return PanelEntry(
         menu_path,
         label,
-        functools.partial(_draw_target, get_target, imgui_id),
+        functools.partial(_draw_target, get_target, imgui_id, vibe_on),
         functools.partial(_revert_target, get_target),
     )
 
@@ -68,6 +70,7 @@ def entries_for_dict(
     menu_path: tuple[str, ...],
     get_dict: t.Callable[[SceneConfig], dict[str, t.Any]],
     config: SceneConfig,
+    vibe_on: bool = False,
 ) -> list[PanelEntry]:
     """One inspector entry per key of a config dict, labeled from the key.
 
@@ -77,6 +80,7 @@ def entries_for_dict(
         menu_path: Menu path shared by every entry.
         get_dict: Returns the dict from a config.
         config: Config whose keys become entries.
+        vibe_on: Gray out the fields that do nothing while a vibe is on.
 
     Returns:
         Entries in the dict's key order. Each target is looked up by key in
@@ -87,16 +91,18 @@ def entries_for_dict(
             menu_path,
             key.replace("_", " ").capitalize(),
             functools.partial(_get_dict_item, get_dict, key),
+            vibe_on,
         )
         for key in get_dict(config)
     ]
 
 
 def _draw_target(
-    get_target: t.Callable[[SceneConfig], t.Any], imgui_id: str, config: SceneConfig
+    get_target: t.Callable[[SceneConfig], t.Any], imgui_id: str, vibe_on: bool,
+    config: SceneConfig,
 ) -> list[str]:
     """The inspector over the target found in config."""
-    return draw_inspector(get_target(config), imgui_id)
+    return draw_inspector(get_target(config), imgui_id, vibe_on)
 
 
 def _revert_target(

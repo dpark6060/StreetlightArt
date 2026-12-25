@@ -131,7 +131,8 @@ def _run_probe(probe_source: str, table, inputs: np.ndarray) -> np.ndarray:
         np.ndarray: (N, 3) float32 results.
     """
     source = "".join(
-        (_SHADER_DIR / name).read_text() for name in ("city_common.wgsl", "city_buildings.wgsl")
+        (_SHADER_DIR / name).read_text()
+        for name in ("city_common.wgsl", "city_windows.wgsl", "city_buildings.wgsl")
     ) + probe_source
     device = _DEVICE
     packed_buildings, packed_floors = pack_window_table(table)

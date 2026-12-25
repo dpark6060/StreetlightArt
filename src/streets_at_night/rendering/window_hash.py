@@ -1,6 +1,6 @@
 """The window renderers' shared random hash: a numpy port of the WGSL one.
 
-``gpu/shaders/city_buildings.wgsl`` draws every window's randomness from
+``gpu/shaders/city_windows.wgsl`` draws every window's randomness from
 ``rand01`` (a chain of PCG hashes). The CPU building pass and the window table
 use this port, so both renderers make the same draws from the same keys.
 """

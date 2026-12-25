@@ -20,7 +20,7 @@ from streets_at_night.gpu.city_buffers import (
     build_road_grid,
 )
 from streets_at_night.gpu.city_frame import (
-    CITY_FRAME_BYTES,
+    FRAME_BLOCK,
     MAX_WINDOW_GLOW_PX,
     build_stars,
     get_nearest_building_m,
@@ -321,7 +321,21 @@ def test_pack_city_frame_has_expected_size(config, camera):
                            nearest_building_m=500.0)
 
     # Assert
-    assert len(data) == CITY_FRAME_BYTES
+    assert len(data) == FRAME_BLOCK.size
+
+
+@pytest.mark.parametrize("height, width_px", [(540, 2.0), (1080, 3.0), (4320, 12.0)])
+def test_pack_city_frame_outline_keeps_its_share_of_the_picture(config, camera, height, width_px):
+    """An export's outline is as wide, for its size, as the window's."""
+    # Arrange
+    config.relief.outline_width_px = 3.0
+
+    # Act
+    values = FRAME_BLOCK.unpack(
+        pack_city_frame(camera, height * 16 // 9, height, config, True, False, 250.0))
+
+    # Assert
+    assert values["relief"][1] == width_px
 
 
 def test_pack_city_frame_quality_flag_and_glow_reach(config, camera):
@@ -329,18 +343,16 @@ def test_pack_city_frame_quality_flag_and_glow_reach(config, camera):
     config.windows.glow_m = 5.0
 
     # Act
-    low = np.frombuffer(pack_city_frame(camera, 640, 360, config, True, False, 250.0),
-                        dtype=np.float32)
-    high = np.frombuffer(pack_city_frame(camera, 640, 360, config, True, True, 250.0),
-                         dtype=np.float32)
+    low = FRAME_BLOCK.unpack(pack_city_frame(camera, 640, 360, config, True, False, 250.0))
+    high = FRAME_BLOCK.unpack(pack_city_frame(camera, 640, 360, config, True, True, 250.0))
 
-    # Assert: dist = last vec4 (x max distance, y glow m, z quality, w max glow px)
-    assert low[-2] == 0.0 and high[-2] == 1.0
-    assert high[-3] == pytest.approx(5.0)
+    # Assert: dist = (max distance, glow m, quality, max glow px)
+    assert low["dist"][2] == 0.0 and high["dist"][2] == 1.0
+    assert high["dist"][1] == pytest.approx(5.0)
     focal = compute_focal_length(camera, 640)
     expected = get_window_glow_px(5.0, 250.0, focal, fade=1.0)
     assert expected > 0.0
-    assert high[-1] == float(min(round(expected), MAX_WINDOW_GLOW_PX))
+    assert high["dist"][3] == float(min(round(expected), MAX_WINDOW_GLOW_PX))
 
 
 def test_pack_city_frame_carries_glow_fade_range(config, camera):
@@ -348,11 +360,10 @@ def test_pack_city_frame_carries_glow_fade_range(config, camera):
     config.windows.glow_fade_px = FloatRange(3.0, 9.0)
 
     # Act
-    values = np.frombuffer(pack_city_frame(camera, 640, 360, config, True, False, 500.0),
-                           dtype=np.float32)
+    values = FRAME_BLOCK.unpack(pack_city_frame(camera, 640, 360, config, True, False, 500.0))
 
-    # Assert: win vec4 = (extinction, max distance, fade lo, fade hi), before dist
-    assert (values[-6], values[-5]) == (3.0, 9.0)
+    # Assert: win = (extinction, max distance, fade lo, fade hi)
+    assert tuple(values["win"][2:]) == (3.0, 9.0)
 
 
 def test_pack_city_frame_reference_width_keeps_horizon_band_share_of_frame(config, camera):
@@ -362,23 +373,33 @@ def test_pack_city_frame_reference_width_keeps_horizon_band_share_of_frame(confi
     config.atmosphere.horizon_glow_width_px = 120
 
     # Act
-    plain = np.frombuffer(pack_city_frame(camera, 640, 360, config, True, False, 500.0),
-                          dtype=np.float32)
-    matched = np.frombuffer(
-        pack_city_frame(camera, 640, 360, config, True, False, 500.0, reference_width=2560),
-        dtype=np.float32,
-    )
+    plain = FRAME_BLOCK.unpack(pack_city_frame(camera, 640, 360, config, True, False, 500.0))
+    matched = FRAME_BLOCK.unpack(
+        pack_city_frame(camera, 640, 360, config, True, False, 500.0, reference_width=2560))
 
-    # Assert: atmos vec4 = (extinction, haze on, horizon half width, peak), 4 vec4s from the end
-    assert plain[-14] == 60.0
-    assert matched[-14] == 15.0
-    np.testing.assert_array_equal(np.delete(matched, -14), np.delete(plain, -14))
+    # Assert: atmos = (extinction, haze on, horizon half width, peak); nothing else changes
+    assert plain["atmos"][2] == 60.0
+    assert matched["atmos"][2] == 15.0
+    for name, values in plain.items():
+        same = np.arange(4) != 2 if name == "atmos" else np.ones(4, dtype=bool)
+        np.testing.assert_array_equal(matched[name][..., same], values[..., same])
 
 
 def test_build_stars_horizon_above_the_view_draws_none(config, camera):
     config.stars.stars_enabled = True
 
     assert len(build_stars(camera, 640, 360, config)) == 0
+
+
+def test_build_stars_count_of_zero_draws_none(config):
+    """Dragging Star count to 0 used to stop Studio with an error."""
+    config.stars.stars_enabled, config.stars.count = True, 0
+    level = Camera(
+        position=np.array([0.0, -800.0, 500.0]), target=np.array([0.0, 0.0, 500.0]),
+        fov_deg=60.0, aspect_ratio=16 / 9, near=1.0, far=5000.0,
+    )
+
+    assert len(build_stars(level, 640, 360, config)) == 0
 
 
 def test_build_stars_above_horizon_and_reproducible(config):

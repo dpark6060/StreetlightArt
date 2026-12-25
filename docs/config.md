@@ -29,7 +29,10 @@ Deep merge applies at every nesting level, so you can override a single sub-key 
 - [`[grade]`](#grade)
 - [`[terrain]`](#terrain)
 - [`[skyline]`](#skyline)
-- [`[vaporwave]` and `[cyberpunk]`](#vaporwave-and-cyberpunk)
+- [`[weather]`](#weather)
+- [`[water]`](#water)
+- [`[relief]`](#relief)
+- [`[vibes.<name>]`](#vibesname)
 - [`[stars]`](#stars)
 - [`[heat_haze]`](#heat_haze)
 - [`[devmode]`](#devmode)
@@ -47,11 +50,11 @@ look = "looks/night.toml"
 
 Loading merges `DEFAULTS` ← look ← place, so a city can still override any single look value. A look file can't name its own `look` (no nesting), and a missing look file is an error.
 
-The place file owns these top-level keys: `look`, `region_name`, `bounds`, `camera`, `devmode`, `seed`, `terrain`, `skyline`. Everything else (`lights`, `atmosphere`, `grade`, `buildings`, `roads`, `zones`, `quality`, `stars`, `heat_haze`, `cyberpunk`) belongs to the look.
+The place file owns these top-level keys: `look`, `region_name`, `bounds`, `camera`, `devmode`, `seed`, `terrain`, `skyline`, `weather`. Everything else (`lights`, `atmosphere`, `grade`, `buildings`, `roads`, `zones`, `quality`, `stars`, `heat_haze`, `water`, `relief`, `vibes`) belongs to the look.
 
 Saving from devmode, `tune`, or `studio` splits the config back apart: place keys go to the place file, everything else to the look file. A look value the place file already overrides stays in the place file, so a city's override never leaks into the shared look. A config with no `look` key is self-contained and saves to one file.
 
-Shipped place files: `scene_config.toml` (San Bernardino, flat) and `scene_config_SanBernardino_Terrain.toml` (the same with [terrain](#terrain) on and a higher camera) and `scene_config_NewDevmode_Rochester.toml`, `scene_config_LosAngeles.toml`, `scene_config_Chicago.toml` and `scene_config_Seattle.toml` (all four with the [skyline](#skyline) on) point at `looks/night_v2.toml`.
+Shipped place files: `scene_config.toml` (San Bernardino, flat) and `scene_config_SanBernardino_Terrain.toml` (the same with [terrain](#terrain) on and a higher camera) and `scene_config_NewDevmode_Rochester.toml`, `scene_config_LosAngeles.toml`, `scene_config_Chicago.toml`, `scene_config_Seattle.toml` and `scene_config_NewYork.toml` (all with the [skyline](#skyline) on) point at `looks/night_v2.toml`.
 
 ## `[camera]`
 
@@ -497,6 +500,8 @@ Lit windows on every building. Not part of the scene cache key, so window edits 
 | --- | --- | --- | --- |
 | `glow_m` | float | 0.5 | Soft blur around windows, in meters on the wall. Shrinks with distance and is dropped under 2 px |
 | `glow_fade_px` | range | `[4.0, 12.0]` | Glow fades out as windows get taller on screen: full glow below the low end (px), none above the high end. Keeps close-up windows sharp; distant views are unaffected |
+| `wall_glow` | float | 0.4 | How much light lit windows cast on the wall around them. 0 leaves walls dark; 1 is about all the light the windows give. GPU city renderer only |
+| `wall_glow_reach_m` | float | 25.0 | How far that light spreads, in meters. More lights walls more evenly with the same light in all; under about 10 it makes spots around single windows |
 | `extinction_strength` | float | 1.0 | How much distant windows dim through the air. 0 = no fade, 1 = same extinction as lamps |
 | `max_distance_m` | float | 6000.0 | Windows farther than this are not drawn |
 
@@ -571,7 +576,7 @@ Controls light extinction, the airlight veil, glow halo shape, the horizon glow,
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `falloff_distance` | float | 8000.0 | Shared extinction distance k. Lights dim by `exp(-d/k)` (to ~37% at k), and the airlight veil grows as `1 - exp(-d/k)`. Lower is hazier. |
-| `haze_enabled` | bool | `true` | Master switch for the airlight veil over distant ground |
+| `haze_enabled` | bool | `true` | Master switch for the airlight veil over distant ground. No effect in a vibe, like the two below: vibes have their own haze |
 | `haze_color` | str | `"#3A2010"` | Veil color |
 | `haze_alpha` | int | 30 | Veil strength (0–255) |
 | `min_brightness_threshold` | float | 0.05 | Lights dimmer than this after extinction are skipped entirely |
@@ -644,9 +649,61 @@ Real 3D buildings, for the GPU renderer (`studio`, `render --gpu`). A place-file
 
 `render --gpu` loads around the camera target and waits for the downloads (1 to 4 minutes the first time, mostly lidar; about 15 s after that). Studio loads in the background and follows the view.
 
-## `[vaporwave]` and `[cyberpunk]`
+## `[weather]`
 
-Settings of Studio's two **View > Vibe** looks, in a look file. Both have the same tables: `[cyberpunk.sun]`, `.lights`, `.windows`, `.sky`, `.haze` and `.image`. Colors are sRGB hex. Every field, with its range and what it does, is in `config/vibe_schema.py`; the panel shows the same text as tooltips. They change nothing while the look is off.
+Rain, snow, clouds and lightning, for the GPU renderer (`studio`, `render --gpu`). A place-file section, all off by default. See [Weather in Studio](commands/studio.md#weather).
+
+| Table or key | What it holds |
+| --- | --- |
+| `is_over_look` | `false` lets a vibe recolor the weather, `true` keeps the weather's own colors |
+| `.wind` | `speed` (m/s), `from_deg` (compass direction it blows from), `gusts` |
+| `.rain` | `enabled`, `amount`, `fall_speed`, `size_mm`, `streak_ms`, `brightness`, `light_catch`, `color`, `visibility_km`, `wetness` |
+| `.snow` | The same without `streak_ms` and `wetness`, plus `flutter_m` and `cover` (how white the ground and roofs are) |
+| `.clouds` | `enabled`, `base_m` (height above the city), `thickness_m`, `coverage`, `darkness`, `color`, `density`, `softness`, `feature_km`, `detail`, `city_glow`, `moonlight`, `moonlight_color`, `fade_km`, `speed_up` |
+| `.lightning` | `enabled`, `per_minute`, `bolt_share`, `radius_km`, `cloud_light`, `city_light`, `color`, `is_smooth`, `thunder` (volume), `still_strike` (which flash a still shows, 0 for none) |
+
+Every field, with its default, range and what it does, is in `config/weather_schema.py`; the panels show the same text as tooltips.
+
+## `[water]`
+
+Ripples and reflections on the sea, lakes and rivers, for the GPU renderer (`studio`, `render --gpu`). The CPU renderer ignores it. Water's own color is `zones.colors.water`, and `weather.wind.from_deg` turns the ripples. See [Water in Studio](commands/studio.md#water).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Draw it. The first time, this downloads the water's outlines from OpenStreetMap |
+| `ripple_strength` | float | 0.5 | How steep the ripples are: 0 a mirror, 1 a light breeze, 3 a strong wind |
+| `ripple_m` | float | 1.5 | Length of a typical ripple, in meters |
+| `patches` | float | 0.4 | How much calmer and rougher spots differ |
+| `patch_speed` | float | 3.0 | How fast those spots drift with the wind, in m/s |
+| `reflection` | float | 1.0 | How much water reflects; 1 is real |
+| `buildings` | float | 4.0 | Strength of lit buildings in the water; 1 is real, but dim next to a long exposure |
+| `lamps` | float | 4.0 | Strength of the lamps' streaks; 1 is real |
+| `speed` | float | 1.0 | How fast ripples move |
+| `loop_s` | float | 20.0 | Seconds until the ripples repeat |
+
+## `[relief]`
+
+What sets overlapping buildings apart in the GPU city renderer. The CPU renderer ignores it. It applies in every vibe too, except the color.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `outline` | float | 0.35 | A faint line where a building stands in front of something farther away, fainter along its corners and roof edges. Fades out in the distance. 0 turns it off |
+| `outline_width_px` | float | 1.0 | Its width in pixels of a picture 1080 high; larger pictures get a wider line |
+| `side_shading` | float | 0.4 | How much lighter walls facing the light are. The light is a vibe's sun or moon, else it comes from the northeast. 0 turns it off |
+| `color` | hex | `#8C96AA` | Color of the outline and of the light on the walls. Vibes have their own, `lights.outline` |
+
+## `[vibes.<name>]`
+
+Settings of Studio's **View > Vibe** looks, in a look file: `[vibes.vaporwave]` and `[vibes.cyberpunk]`. They change nothing while the look is off. The rest of the config applies in a vibe as well, except `[relief] color` and the `[atmosphere]` keys `haze_enabled`, `haze_color`, `haze_alpha` and `horizon_glow_color`.
+
+| Table or key | What it holds |
+| --- | --- |
+| `is_night` | `true` draws the night, `false` the day |
+| `.day.sun`, `.day.sky`, `.day.haze` | Sun, sky and haze by day |
+| `.night.moon`, `.night.sky`, `.night.haze` | Moon, sky and haze by night. `moon.phase`: 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter, 1 new. `moon.surface`: how dark its seas are, 0 a plain disc. `haze.disc_share` (day too): how much the haze hides a low sun or moon and glows in its color, 0 to 1 |
+| `.lights`, `.windows`, `.image` | Light filter with the outline color, neon windows and whole-picture adjustments, day and night |
+
+Colors are sRGB hex. A key left out takes that vibe's starting value from `config/vibes.py`. Every field, with its range and what it does, is in `config/vibe_schema.py`; the panel shows the same text as tooltips.
 
 ## `[stars]`
 

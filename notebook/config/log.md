@@ -2,6 +2,16 @@
 
 ## 2026-12-24
 
+* **Update** (uncommitted): `[water]` gained `patch_speed` (3 m/s), and `ripple_m`'s slider goes to 200 m instead of 40.
+* **Update** (uncommitted): `[water]` lost `is_fast`; Studio's View menu has it now, and no saved file had one.
+* **Update** (uncommitted): `[water]` gained `is_fast`, default false, so files without it look the same.
+* **Creation** (uncommitted): `[water]` (`config/water_schema.py`), in the look, off by default. The wind that turns the ripples stays in `[weather]`, and the water's color in `[zones.colors]`.
+* **Creation** (uncommitted): `[weather]` (`config/weather_schema.py`), a place key, all off by default: wind, rain, snow, clouds, lightning. A place key because weather is about where and when, and the look is shared by every city.
+* **Update** (uncommitted): Vibes no longer have a `relief` table; `[relief]` applies to them too, and `lights.outline` is the vibe's outline color. No saved file had one, so there is no migration.
+* **Update** (uncommitted): New `[relief]` in the look, and `relief` in each vibe. Vibes' haze starts at 4 km instead of 14 or 16, with new colors.
+* **Update** (uncommitted): `[windows]` gained `wall_glow` (0.4) and `wall_glow_reach_m` (25), and vibes' haze `disc_share` (0.4). Files without them take those values, so every look changes a little.
+* **Creation** (uncommitted): `scene_config_NewYork.toml`: up Manhattan from over the harbor. Real buildings within 4.2 km of the target (the Battery to Central Park South), boxes in the rest of its 20 x 19 km.
+* **Update** (uncommitted): `[vaporwave]` and `[cyberpunk]` are now `[vibes.vaporwave]` and `[vibes.cyberpunk]`, with `is_night`, `day` and `night`. No saved file had the old tables, so there is no migration.
 * **Update** (uncommitted): `[skyline]` gained `min_height_m`, default 30, so places with the skyline on now shape only tall buildings.
 
 ## 2026-12-23

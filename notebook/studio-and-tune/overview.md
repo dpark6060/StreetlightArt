@@ -56,6 +56,20 @@ View > Moving cars (off by default, session state too) adds up the distance each
 traffic class has driven and passes it as `car_travel`; None parks the cars where
 they were placed. Its settings are the Cars > Traffic panels.
 
+View > Moving weather (on by default, session state too) runs `LiveWeather`: how
+far wind, rain, snow and clouds have moved, when lightning strikes, and its
+thunder. Off, the weather holds still and shows the flash an export would. Its
+settings are the Weather menu's panels, which edit `[weather]` in the place file.
+
+View > Moving water (off by default, session state too) passes a running clock to
+`CityView.draw` as `water_time`, and Export takes the same moment. Its settings are
+the Ground > Water panel, which edits `[water]` in the look.
+
+`_draw_city` lists everything the picture depends on and draws only when that changed;
+`LivePicture` keeps the last picture and copies it to the window under the panels.
+Edits and finished jobs count through `_revision`. View > Faster while moving (off by
+default, session state too) draws a lighter picture until 0.25 s after the last change.
+
 Undo (`gpu/ui/history.py`) keeps the last 10 changes, each a full config copy
 from before a press-to-release gesture plus its work tags; undo restores the
 copy's fields onto the live config and re-routes those work tags. Each panel's
@@ -88,6 +102,7 @@ edit has to redo (tags defined once in `config/ui_meta.py`):
 
 | Work | Cost | Examples |
 | --- | --- | --- |
+| MOTION | none, only the live clock or sound | cloud time lapse, lightning frequency, thunder volume |
 | RENDER | next frame | grade, knee, haze, window glow/fade, glow shape, building reflectance |
 | LIGHTS | LightTable re-eval, about 40 ms | lamp color/brightness, pool strength, beam angle |
 | WINDOWS | WindowTable re-eval and upload, about 50 ms for 328k buildings | every window style field |

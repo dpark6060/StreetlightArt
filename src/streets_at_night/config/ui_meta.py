@@ -6,6 +6,7 @@ Editors read it by reflection; the field's type picks the control unless
 use it.
 
 Every field names the work an edit has to redo:
+  MOTION    - nothing: it changes only movement or sound in the live view
   RENDER    - nothing but the next frame (uniforms)
   LIGHTS    - re-evaluate the light table (~40 ms)
   WINDOWS   - re-evaluate the window table
@@ -13,12 +14,13 @@ Every field names the work an edit has to redo:
   GEOMETRY  - rebuild static GPU geometry in the background (~4 s)
 """
 
-from dataclasses import dataclass
+import typing as t
+from dataclasses import MISSING, dataclass, field
 
-RENDER, LIGHTS, WINDOWS, PLACEMENT, GEOMETRY = (
-    "render", "lights", "windows", "placement", "geometry",
+MOTION, RENDER, LIGHTS, WINDOWS, PLACEMENT, GEOMETRY = (
+    "motion", "render", "lights", "windows", "placement", "geometry",
 )
-WORK_ORDER: tuple[str, ...] = (RENDER, LIGHTS, WINDOWS, PLACEMENT, GEOMETRY)
+WORK_ORDER: tuple[str, ...] = (MOTION, RENDER, LIGHTS, WINDOWS, PLACEMENT, GEOMETRY)
 
 # Control override that keeps a field out of the inspector, for containers
 # that get their own panels (e.g. one panel per window style).
@@ -39,6 +41,9 @@ class UiMeta:
         fmt: printf format for the value.
         control: Control override; empty means chosen from the field's type.
         options: Choices for a combo.
+        vibe_note: Set when the field does nothing while a vibe is on, because
+            the vibe has its own: says where that is. Studio grays the row out,
+            and tests/test_look_settings.py checks that it is true.
     """
 
     label: str
@@ -50,6 +55,7 @@ class UiMeta:
     fmt: str
     control: str
     options: tuple[str, ...]
+    vibe_note: str = ""
 
 
 def ui(
@@ -63,6 +69,7 @@ def ui(
     fmt: str = "%.2f",
     control: str = "",
     options: tuple[str, ...] = (),
+    vibe_note: str = "",
 ) -> dict:
     """Field metadata carrying a UiMeta, for ``dataclasses.field(metadata=...)``.
 
@@ -71,4 +78,19 @@ def ui(
     """
     if work not in WORK_ORDER:
         raise ValueError(f"Unknown work tag {work!r}; expected one of {WORK_ORDER}")
-    return {"ui": UiMeta(label, tooltip, lo, hi, work, unit, fmt, control, options)}
+    return {
+        "ui": UiMeta(label, tooltip, lo, hi, work, unit, fmt, control, options, vibe_note)
+    }
+
+
+def color_field(label: str, tooltip: str, default: str = MISSING) -> t.Any:
+    """A dataclass field holding an sRGB hex color, with a picker."""
+    return field(default=default, metadata=ui(label, tooltip, control="color"))
+
+
+def slider_field(  # noqa: PLR0913 - one slider's range and text
+    default: float, label: str, tooltip: str, lo: float, hi: float, unit: str = "",
+    fmt: str = "%.2f", work: str = RENDER,
+) -> t.Any:
+    """A dataclass field holding a number, with a slider."""
+    return field(default=default, metadata=ui(label, tooltip, lo, hi, unit=unit, fmt=fmt, work=work))

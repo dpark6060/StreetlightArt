@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from streets_at_night.camera.camera import Camera
-from streets_at_night.gpu.orbit_camera import OrbitCamera
+from streets_at_night.gpu.orbit_camera import MIN_HEIGHT_M, OrbitCamera
 from streets_at_night.models.terrain import Terrain
 
 
@@ -173,12 +173,12 @@ def test_set_terrain_keeps_view_and_puts_pivot_on_ground_in_view(
 
 
 def test_set_terrain_eye_inside_hill_is_lifted_above_it(build_terrain_orbit):
-    """A buried camera opens one near-plane distance above the ground over it (300 m)."""
+    """A buried camera opens at standing height above the ground over it (300 m)."""
     # Act
     orbit = build_terrain_orbit([0.0, -500.0, 296.0], [0.0, -2500.0, 100.0])
 
     # Assert
-    np.testing.assert_allclose(orbit.eye_position(), [0.0, -500.0, 310.0], atol=1e-6)
+    np.testing.assert_allclose(orbit.eye_position(), [0.0, -500.0, 300.0 + MIN_HEIGHT_M], atol=1e-6)
 
 
 def test_set_terrain_eye_close_above_ground_is_not_lifted(build_terrain_orbit):
@@ -190,8 +190,8 @@ def test_set_terrain_eye_close_above_ground_is_not_lifted(build_terrain_orbit):
     np.testing.assert_allclose(orbit.eye_position(), [0.0, -500.0, 301.0], atol=1e-6)
 
 
-def test_low_opening_clearance_grows_to_near_plane_and_stays(build_terrain_orbit, ridge_terrain):
-    """An eye that opens 1 m up is held to 10 m once it has climbed past that."""
+def test_low_opening_clearance_grows_to_standing_height_and_stays(build_terrain_orbit, ridge_terrain):
+    """An eye that opens 1 m up is held to standing height once it has climbed past that."""
     # Arrange
     orbit = build_terrain_orbit([0.0, -500.0, 301.0], [0.0, -2500.0, 100.0])
 
@@ -201,11 +201,11 @@ def test_low_opening_clearance_grows_to_near_plane_and_stays(build_terrain_orbit
 
     # Assert
     eye = orbit.eye_position()
-    assert eye[2] == pytest.approx(_get_ground(ridge_terrain, eye) + 10.0)
+    assert eye[2] == pytest.approx(_get_ground(ridge_terrain, eye) + MIN_HEIGHT_M)
 
 
 def test_low_opening_first_small_drag_does_not_jump(build_terrain_orbit):
-    """The clearance follows the eye up; it must not pull it up to the near distance."""
+    """The clearance follows the eye up; it must not pull it up to standing height."""
     # Arrange
     orbit = build_terrain_orbit([0.0, -500.0, 301.0], [0.0, -2500.0, 100.0])
     before = orbit.eye_position()
@@ -280,7 +280,119 @@ def test_rotate_eye_swung_into_ridge_rides_over_it(build_terrain_orbit, ridge_te
 
     # Assert
     eye = orbit.eye_position()
-    assert eye[2] == pytest.approx(_get_ground(ridge_terrain, eye) + 10.0)
+    assert eye[2] == pytest.approx(_get_ground(ridge_terrain, eye) + MIN_HEIGHT_M)
+
+
+def _open_flat(near: float = 100.0) -> OrbitCamera:
+    """Studio's camera over flat ground: 900 m up, aimed 305 m above a point 10 km north."""
+    return OrbitCamera.from_camera(Camera(
+        position=np.array([0.0, -10000.0, 900.0]), target=np.array([0.0, 0.0, 305.0]),
+        fov_deg=60.0, aspect_ratio=1.5, near=near, far=60000.0,
+    ), 2.0 * near, 30000.0)
+
+
+def test_city_camera_comes_down_to_standing_height_over_flat_ground():
+    # Arrange
+    orbit = _open_flat()
+
+    # Act
+    orbit.set_altitude(-50.0)
+
+    # Assert
+    assert orbit.eye_position()[2] == pytest.approx(MIN_HEIGHT_M)
+    assert orbit.tilt_deg > 0.0
+
+
+def test_drag_past_level_looks_up_from_where_the_camera_is():
+    """Its pivot is 305 m up, so level is 305 m up too."""
+    # Arrange
+    orbit = _open_flat()
+    orbit.rotate(0.0, -20.0)
+    eye = orbit.eye_position()
+
+    # Act: on up, around, and back down past level
+    orbit.rotate(0.0, -100.0)
+    orbit.rotate(300.0, 0.0)
+    up, up_eye = orbit.tilt_deg, orbit.eye_position()
+    orbit.rotate(0.0, 120.0)
+
+    # Assert
+    assert eye[2] == pytest.approx(305.0)
+    assert up < -30.0
+    np.testing.assert_allclose(up_eye, eye, atol=1e-6)
+    np.testing.assert_allclose(orbit.eye_position(), eye, atol=1e-6)
+    assert 0.0 < orbit.tilt_deg < 10.0
+    assert orbit.is_looking_at_ground()
+
+
+@pytest.mark.parametrize("tilt", [-89.0, -20.0, 0.0, 30.0, 89.0])
+def test_set_tilt_turns_without_moving(build_terrain_orbit, ridge_terrain, tilt):
+    # Arrange
+    orbit = build_terrain_orbit([0.0, -3000.0, 900.0], [0.0, -500.0, 300.0])
+
+    # Act
+    orbit.set_tilt(tilt)
+
+    # Assert
+    np.testing.assert_allclose(orbit.eye_position(), [0.0, -3000.0, 900.0], atol=1e-6)
+    assert orbit.tilt_deg == pytest.approx(tilt)
+    assert orbit.is_looking_at_ground() == (tilt > 0.0)
+    if tilt > 0.0:
+        assert orbit.pivot[2] == pytest.approx(_get_ground(ridge_terrain, orbit.pivot), abs=0.5)
+
+
+@pytest.mark.parametrize("tilt", [-40.0, 0.0])
+def test_set_altitude_looking_at_the_sky_keeps_the_direction(build_terrain_orbit, tilt):
+    # Arrange
+    orbit = build_terrain_orbit([0.0, -3000.0, 900.0], [0.0, -500.0, 300.0])
+    orbit.set_tilt(tilt)
+
+    # Act
+    orbit.set_altitude(0.0)
+
+    # Assert
+    assert orbit.get_height_above_ground() == pytest.approx(MIN_HEIGHT_M)
+    assert orbit.tilt_deg == pytest.approx(tilt, abs=1e-6)
+
+
+def test_zoom_after_looking_straight_down_from_low_does_not_jump(build_terrain_orbit):
+    """The ground is then closer than the closest zoom (20 m)."""
+    # Arrange
+    orbit = build_terrain_orbit([0.0, -3000.0, 900.0], [0.0, -500.0, 300.0])
+    orbit.set_altitude(0.0)
+    orbit.set_tilt(80.0)
+    before = orbit.distance
+
+    # Act
+    orbit.zoom(1.0)
+
+    # Assert
+    assert orbit.distance == before < 5.0
+
+
+def test_set_altitude_goes_below_the_ground_it_looks_at(build_terrain_orbit):
+    """From the plain, the ridge in the middle of the view is higher than the camera."""
+    # Arrange
+    orbit = build_terrain_orbit([0.0, -3000.0, 900.0], [0.0, -500.0, 300.0])
+    pivot = orbit.pivot.copy()
+
+    # Act
+    orbit.set_altitude(0.0)
+
+    # Assert
+    assert orbit.get_height_above_ground() == pytest.approx(MIN_HEIGHT_M)
+    np.testing.assert_allclose(orbit.pivot, pivot)
+    assert orbit.tilt_deg < 0.0
+
+
+@pytest.mark.parametrize("height, near", [(900.0, 100.0), (200.0, 100.0), (50.0, 25.0), (0.0, 0.915)])
+def test_to_camera_near_plane_shrinks_only_when_low(height, near):
+    # Arrange
+    orbit = _open_flat()
+    orbit.set_altitude(height)
+
+    # Act & Assert
+    assert orbit.to_camera(1.5).near == pytest.approx(near)
 
 
 def test_reset_restores_defaults(orbit):

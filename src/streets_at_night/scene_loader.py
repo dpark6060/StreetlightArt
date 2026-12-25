@@ -10,6 +10,7 @@ must never import ``main``.
 """
 
 import typing as t
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -31,9 +32,12 @@ from .data.osm_loader import (
     load_land_use,
     load_roads,
     load_service_roads,
+    load_water,
 )
 from .data.road_classifier import classify_roads
+from .data.water_shapes import build_water
 from .models.terrain import Terrain
+from .models.water import Water, level_terrain
 from .placement.scene_builder import build_scene
 from .scene.scene import Scene
 
@@ -174,6 +178,41 @@ def load_terrain(config: SceneConfig, camera: Camera, cache_dir: Path) -> Terrai
     spacing = 2.0 * half / (TERRAIN_GRID_POINTS - 1)
     exaggerated = (heights * config.terrain.vertical_exaggeration).astype(np.float32)
     return Terrain(origin, spacing, exaggerated)
+
+
+@dataclass(frozen=True)
+class Ground:
+    """What a scene stands on.
+
+    Attributes:
+        terrain: The ground, level under water that reflects.
+        water: That water; None while ``[water]`` is off or when its download failed.
+    """
+
+    terrain: Terrain
+    water: t.Optional[Water]
+
+
+def load_ground(config: SceneConfig, camera: Camera, cache_dir: Path) -> Ground:
+    """The terrain under a scene and the water on it.
+
+    Args:
+        config (SceneConfig): Scene configuration ([terrain], [water], origin, bounds).
+        camera (Camera): The scene camera.
+        cache_dir (Path): Region cache directory.
+
+    Returns:
+        Ground: The ground.
+    """
+    terrain = load_terrain(config, camera, cache_dir)
+    if not config.water.enabled:
+        return Ground(terrain, None)
+    bbox = bounds_to_bbox(config.bounds)
+    features = load_water(bbox, cache_dir)
+    if features is None:
+        return Ground(terrain, None)
+    water = build_water(features, bbox, create_transformer(*compute_origin(config)))
+    return Ground(level_terrain(terrain, water), water)
 
 
 def _build_camera(config: SceneConfig, preset, transformer: CoordinateTransformer):

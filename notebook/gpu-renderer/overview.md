@@ -24,11 +24,18 @@ as the reference and fallback ([CPU renderer](../cpu-renderer/overview.md)).
 | Deck geometry | `gpu/deck_buffers.py` | Those profiles to deck triangles, plus the parts of the roads still painted on the ground |
 | Light table | `gpu/light_table.py` | Every placed light as arrays plus its stored random draws; `evaluate()` turns the current config into pool decals and sprites in numpy, in parallel runs of 40,000 (16 ms for 311k lights) |
 | Window table | `gpu/window_buffers.py` | Packs the `WindowTable` (`rendering/window_table.py`) into per-building and per-floor storage buffers |
+| Window glow | `gpu/window_glow.py`, `city_window_glow.wgsl` | Light windows cast on their wall, one packed color per window cell, worked out once per window setup ([decisions](decisions.md)) |
 | Frame uniforms | `gpu/city_frame.py` | Camera, atmosphere, knee, glow, grade, window globals (extinction, max distance, glow); star positions identical to the CPU |
 | Shimmer | `gpu/haze_buffers.py`, `city_haze.wgsl` | `[heat_haze]` noise tiles and uniforms; shifts each light sprite while `CityView.draw` gets a `shimmer_time` |
-| Vibes | `gpu/vibes.py`, `city_neon.wgsl` | A second composite: brightness and warmth pick a neon color, plus sky, sun and haze, all from `[vaporwave]` or `[cyberpunk]`; runs while `vibe` is given |
+| Composite | `city_composite.wgsl`, `city_plain.wgsl` | The last step, written once; a look plugs in before the sum and after the tone map ([decisions](decisions.md)) |
+| Relief | `config/relief_schema.py`, `city_composite.wgsl` | Building outlines and side shading, in every look |
+| Uniform blocks | `gpu/uniform_block.py` | Pack and read a shader's uniform struct by member name |
+| Vibes | `gpu/vibe_uniforms.py`, `city_neon.wgsl` | The composite's other look: brightness and warmth pick a neon color, plus sky, sun or moon, and haze, all from `[vibes.<name>]`; runs while `vibe` is given |
+| Weather | `gpu/weather_renderer.py`, `gpu/weather_frame.py`, `gpu/precipitation.py`, `gpu/clouds.py`, `gpu/bolts.py`, `gpu/sky_glow.py`, `city_weather.wgsl` and others | Rain, snow, clouds and lightning from `[weather]`, under or over the look ([decisions](decisions.md)); nothing of it runs while all are off |
+| Water | `gpu/water_renderer.py`, `gpu/water_mirrors.py` (full, fast or flipped buildings), `gpu/water_passes.py`, `gpu/water_frame.py`, `gpu/water_waves.py`, `gpu/water_lamps.py`, `city_water.wgsl` and others | Ripples and reflections from `[water]` ([decisions](decisions.md)); nothing of it runs while it is off |
 | Building meshes | `gpu/mesh_buffers.py` | Real building shapes: upright triangles in one plane become one wall for the window shader, the rest are roof |
 | Moving cars | `gpu/car_buffers.py`, `gpu/car_renderer.py`, `city_cars.wgsl` | Compute pass that places every car, keeps those in view, and writes them as sprites and pools; runs while `CityView.draw` gets a `car_travel` |
+| Lights on the GPU | `gpu/fixed_lights.py`, `gpu/indirect_lights.py`, `city_fixed_lights.wgsl`, `city_light_records.wgsl` | Compute pass that does the camera's part of `evaluate()` for all lights but cars'; runs while `CityView.draw` gets `lights_on_gpu` ([decisions](decisions.md)) |
 | Renderer | `gpu/city_renderer.py` | Surfaces (with procedural windows), deferred pool decals, sprites, window blur, composite |
 | Glue | `gpu/city_view.py` | Scene + LightTable + WindowTable + renderer; window draw and offscreen `render_image`; `refresh_windows()` re-evaluates the window table (about 50 ms for 142k buildings) |
 | Shaders | `gpu/shaders/city_*.wgsl`, `pool_falloff.wgsl` | Ground, decks, buildings, decals, post; pool falloff shared with `tune` |

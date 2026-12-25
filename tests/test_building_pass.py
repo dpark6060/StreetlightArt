@@ -101,8 +101,8 @@ def window_config() -> WindowConfig:
         saturation=0.85, brightness=FloatRange(0.15, 0.5),
     )
     return WindowConfig(
-        glow_m=0.0, glow_fade_px=FloatRange(4.0, 12.0), extinction_strength=1.0,
-        max_distance_m=6000.0,
+        glow_m=0.0, glow_fade_px=FloatRange(4.0, 12.0), wall_glow=0.0, wall_glow_reach_m=8.0,
+        extinction_strength=1.0, max_distance_m=6000.0,
         styles={
             "commercial": commercial,
             "residential": dataclasses.replace(commercial, base="residential"),

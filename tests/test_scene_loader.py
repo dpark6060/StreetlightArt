@@ -10,6 +10,7 @@ import pytest
 from streets_at_night import scene_loader
 from streets_at_night.camera.camera import Camera
 from streets_at_night.config.schema import BoundsConfig
+from streets_at_night.models.water import Water
 
 
 @pytest.fixture
@@ -268,6 +269,47 @@ def test_load_terrain_off_is_flat_square_reaching_the_far_plane(
     assert terrain.origin == (1000.0 - 60000.0, -2000.0 - 60000.0)
     assert terrain.spacing == 120000.0
     np.testing.assert_array_equal(terrain.heights, 0.0)
+
+
+@pytest.fixture
+def mock_load_water():
+    """Patch the water download."""
+    with mock.patch("streets_at_night.scene_loader.load_water", autospec=True) as mock_function:
+        yield mock_function
+
+
+@mock.patch("streets_at_night.scene_loader.build_water", autospec=True)
+def test_load_ground_gives_the_water_only_while_it_is_on(
+    mock_build, mock_load_water, default_scene_config, terrain_camera, tmp_path
+):
+    # Arrange
+    mock_build.return_value = Water(())
+
+    # Act
+    off = scene_loader.load_ground(default_scene_config, terrain_camera, tmp_path)
+    downloads_while_off = mock_load_water.call_count
+    default_scene_config.water.enabled = True
+    on = scene_loader.load_ground(default_scene_config, terrain_camera, tmp_path)
+
+    # Assert
+    assert off.water is None
+    assert downloads_while_off == 0
+    assert on.water is mock_build.return_value
+
+
+def test_load_ground_failed_download_has_no_water(
+    mock_load_water, default_scene_config, terrain_camera, tmp_path
+):
+    # Arrange
+    default_scene_config.water.enabled = True
+    mock_load_water.return_value = None
+
+    # Act
+    ground = scene_loader.load_ground(default_scene_config, terrain_camera, tmp_path)
+
+    # Assert
+    assert ground.water is None
+    assert ground.terrain.is_flat
 
 
 @mock.patch("streets_at_night.scene_loader.load_elevation_grid", autospec=True)

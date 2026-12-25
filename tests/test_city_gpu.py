@@ -15,6 +15,7 @@ from streets_at_night.camera.camera import Camera
 from streets_at_night.config.defaults import DEFAULTS
 from streets_at_night.config.schema import FloatRange, KelvinRange, SceneConfig
 from streets_at_night.config.serde import dataclass_from_dict
+from streets_at_night.gpu import city_renderer, window_glow
 from streets_at_night.gpu.city_frame import STAR_FLOATS
 from streets_at_night.gpu.gpu_scene import SPRITE_FLOATS, pack_pool_lights, webgpu_view_projection
 from streets_at_night.gpu.haze_buffers import HAZE_TILE_PX, build_haze_tiles
@@ -30,7 +31,14 @@ from streets_at_night.models.road_segment import BridgeSpan, RoadSegment
 from streets_at_night.models.road_types import RoadType
 from streets_at_night.models.terrain import Terrain
 from streets_at_night.rendering.building_light import SurfacePoints, get_caught_light
+from streets_at_night.rendering.building_pass import _get_window_linear_color
 from streets_at_night.rendering.illumination_pass import _apply_soft_knee
+from streets_at_night.rendering.window_table import (
+    BuildingKeys,
+    build_window_table,
+    get_wall_columns,
+    get_window_draws,
+)
 
 try:
     from streets_at_night.gpu.city_view import CityView
@@ -50,7 +58,7 @@ _FLAT = Terrain.flat((-3000.0, -3000.0), 6000.0)
 
 @pytest.fixture
 def config() -> SceneConfig:
-    """Defaults with atmosphere, stars, vignette, and window glow off, and a
+    """Defaults with atmosphere, stars, vignette, and both window glows off, and a
     commercial window style with no randomness in size or color."""
     cfg = dataclass_from_dict(SceneConfig, DEFAULTS)
     cfg.atmosphere.haze_enabled = False
@@ -58,6 +66,8 @@ def config() -> SceneConfig:
     cfg.atmosphere.vignette_strength = 0.0
     cfg.stars.stars_enabled = False
     cfg.windows.glow_m = 0.0
+    cfg.windows.wall_glow = 0.0
+    cfg.relief.outline = cfg.relief.side_shading = 0.0
     cfg.windows.extinction_strength = 0.0
     style = cfg.windows.styles["commercial"]
     for name, value in (
@@ -275,6 +285,105 @@ def test_pool_lights_sloped_ground(config):
     # Assert — 15 m uphill of the pole, inside its pool, the ground brightens
     pixel = _pixel(camera, (*edge[0], edge_z))
     assert lit[pixel].sum() > dark[pixel].sum() + 10
+
+
+def _get_spread(count, spacing, reach):
+    """(count, count) share of each cell's light that lands on each other cell."""
+    away = 2.0 * np.arange(-200, 201) * spacing / reach
+    weights = np.exp(-0.5 * away**2)
+    steps = np.subtract.outer(np.arange(count), np.arange(count))
+    return weights[steps + 200] / weights.sum()
+
+
+def _unpack_light(packed):
+    """(N, 3) linear light of city_windows.wgsl's pack_light."""
+    parts = np.stack([packed >> shift & 511 for shift in (0, 9, 18)], axis=1)
+    return parts * np.exp2((packed >> 27).astype(np.float64) - 24.0)[:, None]
+
+
+def test_window_glow_matches_numpy(config, camera):
+    """Every stored cell is the light of the wall's lit windows, spread as a gaussian."""
+    # Arrange: a wall big enough for the light to fade across it
+    style = config.windows.styles["commercial"]
+    style.lit_fraction, style.brightness = 0.4, FloatRange(0.3, 1.0)
+    config.windows.wall_glow, config.windows.wall_glow_reach_m = 1.0, 6.0
+    scene = _scene(camera, [], side=39.0, height=30.0)
+    table = build_window_table(BuildingKeys.from_buildings(scene.buildings), config.windows)
+    rows, (cols, _) = int(table.rows[0]), get_wall_columns(table, 0, 39.0)
+    row, col = (axis.ravel() for axis in np.mgrid[:rows, :cols])
+    share = float(table.width[0] * table.height[0] / (table.pitch[0] * table.floor_height[0]))
+    color = np.array(_get_window_linear_color(4000.0, float(table.saturation[0])))
+    across = _get_spread(cols, float(table.pitch[0]), 6.0)
+    up = _get_spread(rows, float(table.floor_height[0]), 6.0)
+    expected = []
+    for edge in range(4):
+        draws = get_window_draws(table, 0, edge, row, col)
+        light = np.where(draws.lit, draws.brightness, 0.0).reshape(rows, cols)
+        expected.append(share * (up @ light @ across).ravel())
+    view = CityView(scene, config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    view.render_image(camera, _SIZE)
+
+    # Assert
+    packed = np.frombuffer(
+        _DEVICE.queue.read_buffer(view._renderer._window_glow.cells), dtype=np.uint32)
+    expected = np.concatenate(expected)
+    assert expected.max() > 3.0 * expected.min()
+    np.testing.assert_allclose(
+        _unpack_light(packed), expected[:, None] * color, rtol=0.02, atol=1e-5)
+
+
+def test_window_glow_lights_the_wall_between_windows(config, camera):
+    # Arrange: every window lit
+    config.windows.styles["commercial"].lit_fraction = 1.0
+    config.windows.wall_glow_reach_m = 10.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    blank = _pixel(camera, (0.4, 0.0, 6.0))  # in the wall's side margin
+
+    # Act
+    levels = []
+    for config.windows.wall_glow in (0.0, 0.5, 2.0):
+        levels.append(int(view.render_image(camera, _SIZE)[blank].astype(int).sum()))
+
+    # Assert
+    assert levels[0] < 40
+    assert levels[0] + 30 < levels[1] < levels[2] - 30
+
+
+def test_window_glow_is_worked_out_once_per_window_setup(config, camera, monkeypatch):
+    """Not for a camera move or a new strength; again for the windows or the reach."""
+    # Arrange
+    runs = []
+    count_cells = window_glow.get_first_cells
+    monkeypatch.setattr(
+        window_glow, "get_first_cells", lambda *args: runs.append(1) or count_cells(*args))
+    windows = config.windows
+    windows.wall_glow = 0.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    moved = Camera(
+        position=camera.position + 5.0, target=camera.target, fov_deg=60.0,
+        aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+
+    def render_and_count(at=camera):
+        view.render_image(at, _SIZE)
+        return len(runs)
+
+    # Act
+    counts = [render_and_count()]
+    windows.wall_glow = 1.0
+    counts += [render_and_count(), render_and_count(moved)]
+    windows.wall_glow = 2.0
+    counts.append(render_and_count())
+    windows.wall_glow_reach_m += 5.0
+    counts.append(render_and_count())
+    windows.styles["commercial"].lit_fraction = 0.9
+    view.refresh_windows()
+    counts.append(render_and_count())
+
+    # Assert
+    assert counts == [0, 1, 1, 1, 2, 3]
 
 
 @pytest.fixture
@@ -905,7 +1014,7 @@ def test_vaporwave_sun_stands_behind_the_building_and_off_is_untouched(config):
     before = view.render_image(camera, _SIZE)
 
     # Act
-    neon = view.render_image(camera, _SIZE, vibe=config.vaporwave).astype(np.int32)
+    neon = view.render_image(camera, _SIZE, vibe=config.vibes["vaporwave"]).astype(np.int32)
     after = view.render_image(camera, _SIZE)
 
     # Assert
@@ -918,24 +1027,211 @@ def test_vaporwave_sun_stands_behind_the_building_and_off_is_untouched(config):
     np.testing.assert_array_equal(before, after)
 
 
-def test_cyberpunk_has_no_sun_and_paints_lit_windows(config):
+@pytest.mark.parametrize(
+    "phase, left, right",
+    [(0.0, False, False), (0.25, False, True), (0.5, True, True), (0.75, True, False),
+     (1.0, False, False)],
+    ids=["new", "first_quarter", "full", "last_quarter", "new_again"],
+)
+def test_moon_is_lit_by_its_phase(config, phase, left, right):
+    """It waxes from the right, as seen from the northern hemisphere."""
+    # Arrange: a level view north, the moon above the building
+    camera = Camera(
+        position=np.array([5.0, -100.0, 6.0]), target=np.array([5.0, 0.0, 6.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+    vibe = config.vibes["vaporwave"]
+    vibe.is_night = True
+    moon = vibe.night.moon
+    moon.phase, moon.height_deg, moon.radius_deg, moon.tint = phase, 10.0, 6.0, "#FFFFFF"
+    moon.surface = 0.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    image = view.render_image(camera, _SIZE, vibe=vibe)
+
+    # Assert: 3 degrees to either side of its center
+    height = 6.0 + 100.0 * np.tan(np.radians(10.0))
+    side = 100.0 * np.tan(np.radians(3.0))
+    lit = [
+        bool(image[_pixel(camera, (5.0 + x, 0.0, height))].min() > 180) for x in (-side, side)]
+    assert lit == [left, right]
+
+
+@pytest.mark.parametrize("surface", [0.0, 0.5], ids=["plain", "half"])
+def test_moon_surface_darkens_its_seas_the_right_way_up(config, monkeypatch, surface):
+    # Arrange: a full moon in a level view north, with one sea at its upper left
+    sea = np.full((64, 64), 255, dtype=np.uint8)
+    sea[:32, :32] = 0
+    monkeypatch.setattr(city_renderer, "load_moon_mips", lambda: [sea])
+    camera = Camera(
+        position=np.array([5.0, -100.0, 6.0]), target=np.array([5.0, 0.0, 6.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+    vibe = config.vibes["vaporwave"]
+    vibe.is_night = True
+    moon = vibe.night.moon
+    moon.height_deg, moon.radius_deg, moon.tint, moon.surface = 10.0, 6.0, "#FFFFFF", surface
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    image = view.render_image(camera, _SIZE, vibe=vibe)
+
+    # Assert: 2.5 degrees left or right of its center, and above or below
+    def get_level(right, up):
+        height = 6.0 + 100.0 * np.tan(np.radians(10.0 + up))
+        return image[_pixel(camera, (5.0 + 100.0 * np.tan(np.radians(right)), 0.0, height))].mean()
+
+    bright = get_level(2.5, 2.5)
+    assert bright > 200
+    assert get_level(-2.5, 2.5) / bright == pytest.approx(1.0 - surface, abs=0.05)
+    assert get_level(-2.5, -2.5) / bright == pytest.approx(1.0, abs=0.05)
+
+
+def _get_line_columns(image, row, base):
+    """Columns of a row at least 20 brighter (red + green + blue) than in base."""
+    return np.flatnonzero((image[row].astype(int) - base[row]).sum(axis=1) > 20)
+
+
+@pytest.mark.parametrize("vibe_name", [None, "vaporwave", "cyberpunk"])
+def test_outline_follows_a_buildings_edges_only(config, camera, vibe_name):
+    # Arrange: no windows, and no haze to blur the comparison
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    vibe = config.vibes[vibe_name] if vibe_name else None
+    config.relief.color = "#FFFFFF"
+    if vibe is not None:
+        vibe.lights.outline = "#FFFFFF"
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    images = []
+    for config.relief.outline in (0.0, 1.0):
+        images.append(view.render_image(camera, _SIZE, vibe=vibe))
+
+    # Assert: at mid-height the wall gets a line at both ends, nothing between or beside
+    row, left = _pixel(camera, (0.0, 0.0, 6.0))
+    _, right = _pixel(camera, (10.0, 0.0, 6.0))
+    columns = _get_line_columns(images[1], row, images[0])
+    assert len(columns) >= 2
+    assert np.all((np.abs(columns - left) <= 2) | (np.abs(columns - right) <= 2))
+    assert columns.min() <= left + 2 and columns.max() >= right - 2
+
+
+def test_outline_fades_out_on_a_far_building(config):
+    # Arrange: the same building from 60 m and from 1.9 km
+    config.relief.color = "#FFFFFF"
+    changed = []
+    for distance in (60.0, 1900.0):
+        camera = Camera(
+            position=np.array([5.0, -distance, 40.0]), target=np.array([5.0, 5.0, 5.0]),
+            fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2900.0,
+        )
+        view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+        # Act
+        images = []
+        for config.relief.outline in (0.0, 1.0):
+            images.append(view.render_image(camera, _SIZE).astype(int))
+        changed.append(int(np.abs(images[1] - images[0]).max()))
+
+    # Assert
+    assert changed[0] > 50
+    assert changed[1] < changed[0] / 4
+
+
+@pytest.mark.parametrize("reflectance", [0.0, 0.4])
+def test_side_shading_lightens_the_wall_that_faces_the_sun(config, camera, reflectance):
+    """Also with reflectance at 0, when nothing else needs the wall's angle."""
+    # Arrange: the wall in view faces south
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    config.buildings.reflectance = reflectance
+    vibe = config.vibes["vaporwave"]
+    vibe.is_night, vibe.day.haze.amount = False, 0.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    wall = _pixel(camera, (5.0, 0.0, 6.0))
+
+    # Act: no shading, the sun behind the building, the sun behind the viewer
+    levels = []
+    for config.relief.side_shading, vibe.day.sun.side_deg in ((0.0, 0.0), (1.0, 0.0), (1.0, 180.0)):
+        levels.append(int(view.render_image(camera, _SIZE, vibe=vibe)[wall].astype(int).sum()))
+
+    # Assert
+    plain, away, toward = levels
+    assert away < plain - 40
+    assert toward > plain + 40
+
+
+def test_starting_haze_shows_between_near_and_far_buildings(config):
+    """It used to build up over 14 km, so a city's own buildings showed none."""
+    # Arrange: a wall 2 km off
+    camera = Camera(
+        position=np.array([5.0, -2000.0, 20.0]), target=np.array([5.0, 0.0, 6.0]),
+        fov_deg=3.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2900.0,
+    )
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    wall = _pixel(camera, (5.0, 0.0, 6.0))
+
+    for vibe in config.vibes.values():
+        for vibe.is_night in (False, True):
+            haze = vibe.time_of_day.haze
+
+            # Act
+            hazy = view.render_image(camera, _SIZE, vibe=vibe)[wall].astype(int)
+            haze.amount = 0.0
+            clear = view.render_image(camera, _SIZE, vibe=vibe)[wall].astype(int)
+
+            # Assert
+            assert np.abs(hazy - clear).sum() > 20
+
+
+def test_haze_veils_a_low_moon_and_glows_around_it(config):
+    # Arrange: a full white moon just over the horizon, in a level view north
+    camera = Camera(
+        position=np.array([5.0, -100.0, 40.0]), target=np.array([5.0, 0.0, 40.0]),
+        fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2900.0,
+    )
+    vibe = config.vibes["cyberpunk"]
+    vibe.is_night = True
+    moon, haze = vibe.night.moon, vibe.night.haze
+    moon.height_deg, moon.radius_deg, moon.phase, moon.surface = 7.0, 6.0, 0.5, 0.0
+    moon.tint, moon.glow_color, moon.glow = "#FFFFFF", "#FF0000", 1.0
+    haze.amount, haze.distance_km = 1.0, 1.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    # Act
+    images = []
+    for haze.disc_share in (0.0, 1.0):
+        images.append(view.render_image(camera, _SIZE, vibe=vibe).astype(np.int32))
+
+    # Assert: the moon's green fades, most at its foot; sky and ground beside it turn red
+    def get_change(right, up, channel):
+        point = [5.0 + 100.0 * np.tan(np.radians(right)), 0.0, 40.0 + 100.0 * np.tan(np.radians(up))]
+        return int((images[1] - images[0])[_pixel(camera, point)][channel])
+
+    assert get_change(0.0, 2.0, 1) < get_change(0.0, 12.0, 1) - 40 < 0
+    assert get_change(15.0, 1.0, 0) > 30
+    assert get_change(8.0, -4.0, 0) > 15
+
+
+def test_cyberpunk_night_paints_lit_windows(config):
     # Arrange: the same view, once without neon windows
     camera = Camera(
         position=np.array([5.0, -40.0, 6.0]), target=np.array([5.0, 0.0, 6.0]),
         fov_deg=60.0, aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
     )
     config.windows.styles["commercial"].lit_fraction = 1.0
-    config.cyberpunk.windows.share = 1.0
+    config.vibes["cyberpunk"].windows.share = 1.0
     for name in ("first", "second", "third", "fourth"):
-        setattr(config.cyberpunk.windows, name, "#FF0000")
+        setattr(config.vibes["cyberpunk"].windows, name, "#FF0000")
     view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
 
     # Act
-    painted = view.render_image(camera, _SIZE, vibe=config.cyberpunk).astype(np.int32)
-    config.cyberpunk.windows.share = 0.0
-    plain = view.render_image(camera, _SIZE, vibe=config.cyberpunk).astype(np.int32)
+    painted = view.render_image(camera, _SIZE, vibe=config.vibes["cyberpunk"]).astype(np.int32)
+    config.vibes["cyberpunk"].windows.share = 0.0
+    plain = view.render_image(camera, _SIZE, vibe=config.vibes["cyberpunk"]).astype(np.int32)
 
-    # Assert: only the building changes, to red; the sky is blue where the sun would be
+    # Assert: only the building changes, to red; the sky is blue
     changed = np.abs(painted - plain).max(axis=-1) > 60
     assert changed.any()
     assert (painted[changed][:, 0] > painted[changed][:, 2]).mean() > 0.9
@@ -954,8 +1250,8 @@ def test_vibe_window_and_export_show_the_same_colors(config, camera):
         usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC)
 
     # Act
-    expected = export.render_image(camera, _SIZE, vibe=config.vaporwave).astype(np.int32)
-    window.draw(camera, texture.create_view(), _SIZE, high_quality=True, vibe=config.vaporwave)
+    expected = export.render_image(camera, _SIZE, vibe=config.vibes["vaporwave"]).astype(np.int32)
+    window.draw(camera, texture.create_view(), _SIZE, high_quality=True, vibe=config.vibes["vaporwave"])
 
     # Assert
     data = _DEVICE.queue.read_texture(
@@ -963,3 +1259,79 @@ def test_vibe_window_and_export_show_the_same_colors(config, camera):
         (*_SIZE, 1))
     shown = np.frombuffer(data, np.uint8).reshape(_SIZE[1], _SIZE[0], 4)[..., :3]
     assert np.abs(shown.astype(np.int32) - expected).max() <= 1
+
+
+def test_vibe_star_brightness_leaves_the_city_lights_alone(config, lamp_camera):
+    """It used to scale every glow in front of the sky; a day without stars cut them off."""
+    # Arrange: a lamp seen against the sky, first without stars in the scene
+    profile = config.lights.streetlights.highway[0].profile
+    profile.brightness_min = profile.brightness_max = 3.0
+    config.atmosphere.glow_max_alpha = 255
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    view = CityView(
+        _scene(lamp_camera, [_pool_light()]), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    dark = CityView(_scene(lamp_camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    vibe = config.vibes["cyberpunk"]
+    vibe.is_night = False
+    images = []
+
+    # Act
+    for config.stars.stars_enabled in (False, True):
+        view.refresh_lights()
+        for vibe.day.sky.stars in (0.0, 10.0):
+            images.append(view.render_image(lamp_camera, _SIZE, vibe=vibe).astype(int))
+
+    # Assert
+    unlit = dark.render_image(lamp_camera, _SIZE, vibe=vibe).astype(int)
+    assert (np.abs(images[0] - unlit)[: _SIZE[1] // 2].max(axis=-1) > 30).any()
+    np.testing.assert_array_equal(images[0], images[1])
+    assert np.abs(images[2] - images[3]).max() > 30
+
+
+@pytest.fixture
+def lamp_camera() -> Camera:
+    """A level view north, low enough that lamps stand against the sky."""
+    return Camera(
+        position=np.array([5.0, -60.0, 6.0]), target=np.array([5.0, 5.0, 6.0]), fov_deg=60.0,
+        aspect_ratio=_SIZE[0] / _SIZE[1], near=0.5, far=2000.0,
+    )
+
+
+def test_vibe_roofs_keep_their_color_when_nothing_else_marks_buildings(config, camera):
+    """With no light caught and no side shading, roofs used to take the walls' color."""
+    # Arrange
+    config.windows.styles["commercial"].lit_fraction = 0.0
+    vibe = config.vibes["cyberpunk"]
+    vibe.night.haze.amount = 0.0
+    vibe.lights.walls, vibe.lights.roofs = "#FF0000", "#00FF00"
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+    roof, wall = _pixel(camera, (5.0, 5.0, 12.0)), _pixel(camera, (5.0, 0.0, 6.0))
+
+    # Act / Assert
+    for config.buildings.reflectance in (0.0, 0.4):
+        image = view.render_image(camera, _SIZE, vibe=vibe).astype(int)
+        assert image[roof][1] > 200 > 100 > image[roof][0]
+        assert image[wall][0] > 200 > 100 > image[wall][1]
+
+
+def test_vignette_darkens_a_vibe_as_much_as_the_normal_look(config, camera):
+    """Both multiply linear light: at a corner, by 1 - strength."""
+    # Arrange: bright flat ground everywhere, clipped so nothing bends the ratio
+    config.grade.tonemap = "clip"
+    config.zones.colors.default_ground = "#808080"
+    vibe = config.vibes["vaporwave"]
+    vibe.lights.shadow = "#808080"
+    vibe.lights.strength, vibe.day.haze.amount = 0.0, 0.0
+    config.atmosphere.vignette_radius = 0.0
+    view = CityView(_scene(camera, []), config, "rgba8unorm", _FLAT, device=_DEVICE)
+
+    for look in (None, vibe):
+        # Act
+        levels = []
+        for config.atmosphere.vignette_strength in (0.0, 0.5):
+            image = _srgb_to_linear(view.render_image(camera, _SIZE, vibe=look).astype(np.float64))
+            levels.append(image[-1, 0].mean())
+
+        # Assert
+        assert levels[0] > 0.1
+        assert levels[1] / levels[0] == pytest.approx(0.5, abs=0.02)

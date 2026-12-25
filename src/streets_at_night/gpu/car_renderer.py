@@ -1,29 +1,26 @@
 """The compute pass that drives cars and writes the lights of those in view.
 
-Its output goes straight into the city renderer's sprite and pool pipelines:
-two instance buffers and the indirect draws that say how much of each is used.
+Its output goes straight into the city renderer's sprite and pool pipelines
+(indirect_lights).
 """
 
 import typing as t
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import wgpu
 
 from .car_buffers import CAR_FRAME_BYTES, CarBuffers
 from .gpu_scene import SPRITE_FLOATS
+from .indirect_lights import IndirectLights
 from .light_table import CITY_POOL_FLOATS
+from .water_passes import load_shader
 
-_SHADER: Path = Path(__file__).parent / "shaders" / "city_cars.wgsl"
 _WORKGROUP_SIZE: int = 64
 
 # Most a car can write: two lamps; the headlight beam and two taillight pools.
 _SPRITES_PER_CAR: int = 2
 _POOLS_PER_CAR: int = 3
-
-# Byte offset of the pool draw (five uint32, indexed) after the sprite draw (four).
-_POOL_DRAW_OFFSET: int = 16
 
 
 @dataclass(frozen=True)
@@ -41,7 +38,7 @@ class CarFrameInputs:
     glow_match: np.ndarray
 
 
-class CarRenderer:
+class CarRenderer(IndirectLights):
     """Owns the cars' buffers and the pass over them."""
 
     def __init__(self, device: wgpu.GPUDevice) -> None:
@@ -50,22 +47,16 @@ class CarRenderer:
         Args:
             device (wgpu.GPUDevice): GPU device.
         """
-        self._device = device
+        super().__init__(device)
         self._pipeline = device.create_compute_pipeline(
             layout="auto", compute={
-                "module": device.create_shader_module(code=_SHADER.read_text()),
+                "module": load_shader(device, "city_light_records.wgsl", "city_cars.wgsl"),
                 "entry_point": "drive_cars",
             })
         self._frame = device.create_buffer(
             size=CAR_FRAME_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self._draws = device.create_buffer(
-            size=36, usage=(wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.INDIRECT
-                            | wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC))
-        self._count = 0
         self._static: t.List[wgpu.GPUBuffer] = []
         self._shifts: t.Optional[wgpu.GPUBuffer] = None
-        self._sprites: t.Optional[wgpu.GPUBuffer] = None
-        self._pools: t.Optional[wgpu.GPUBuffer] = None
 
     def set_cars(self, buffers: CarBuffers) -> None:
         """Upload a scene's cars.
@@ -83,11 +74,8 @@ class CarRenderer:
         ]
         self._shifts = self._device.create_buffer(
             size=4 * len(buffers.lanes), usage=storage | wgpu.BufferUsage.COPY_DST)
-        output = storage | wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.COPY_SRC
-        self._sprites = self._device.create_buffer(
-            size=4 * SPRITE_FLOATS * _SPRITES_PER_CAR * self._count, usage=output)
-        self._pools = self._device.create_buffer(
-            size=4 * CITY_POOL_FLOATS * _POOLS_PER_CAR * self._count, usage=output)
+        self._sprites = self._create_output(SPRITE_FLOATS, _SPRITES_PER_CAR * self._count)
+        self._pools = self._create_output(CITY_POOL_FLOATS, _POOLS_PER_CAR * self._count)
 
     def drive(
         self, encoder: wgpu.GPUCommandEncoder, inputs: CarFrameInputs, heights: wgpu.GPUTextureView,
@@ -108,8 +96,7 @@ class CarRenderer:
         queue = self._device.queue
         queue.write_buffer(self._frame, 0, inputs.frame)
         queue.write_buffer(self._shifts, 0, inputs.shifts)
-        queue.write_buffer(self._draws, 0, np.array(
-            [sprite_vertices, 0, 0, 0, pool_indices, 0, 0, 0, 0], dtype=np.uint32))
+        self._reset_draws(sprite_vertices, pool_indices)
         glow_match = self._device.create_buffer_with_data(
             data=inputs.glow_match, usage=wgpu.BufferUsage.STORAGE)
         resources = [{"buffer": self._frame}, heights, *(
@@ -124,32 +111,3 @@ class CarRenderer:
         compute.set_bind_group(0, group)
         compute.dispatch_workgroups((self._count + _WORKGROUP_SIZE - 1) // _WORKGROUP_SIZE)
         compute.end()
-
-    def draw_sprites(self, render_pass: wgpu.GPURenderPassEncoder) -> None:
-        """Draw the lamps with the pass's current (sprite) pipeline."""
-        if self._count:
-            render_pass.set_vertex_buffer(0, self._sprites)
-            render_pass.draw_indirect(self._draws, 0)
-
-    def draw_pools(self, render_pass: wgpu.GPURenderPassEncoder) -> None:
-        """Draw the pools with the pass's current (decal) pipeline and index buffer."""
-        if self._count:
-            render_pass.set_vertex_buffer(0, self._pools)
-            render_pass.draw_indexed_indirect(self._draws, _POOL_DRAW_OFFSET)
-
-    def read_lights(self) -> t.Tuple[np.ndarray, np.ndarray]:
-        """The last frame's records, read back from the GPU (for tests).
-
-        Returns:
-            tuple[np.ndarray, np.ndarray]: (S, SPRITE_FLOATS) sprites and
-            (K, CITY_POOL_FLOATS) pools, in no particular order.
-        """
-        queue = self._device.queue
-        draws = np.frombuffer(queue.read_buffer(self._draws), dtype=np.uint32)
-        return tuple(
-            np.frombuffer(queue.read_buffer(buffer), dtype=np.float32).reshape(-1, floats)[:count]
-            for buffer, floats, count in (
-                (self._sprites, SPRITE_FLOATS, int(draws[1])),
-                (self._pools, CITY_POOL_FLOATS, int(draws[5])),
-            )
-        )

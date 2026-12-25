@@ -121,12 +121,13 @@ def set_field_value(obj: t.Any, name: str, new: t.Any) -> None:
     setattr(obj, name, new)
 
 
-def draw_inspector(obj: t.Any, imgui_id: str) -> list[str]:
+def draw_inspector(obj: t.Any, imgui_id: str, vibe_on: bool = False) -> list[str]:
     """Draw every field of a dataclass instance and apply edits to it.
 
     Args:
         obj: Dataclass instance, edited in place.
         imgui_id: ImGui ID scope, unique among inspectors in the same window.
+        vibe_on: Gray out the fields that do nothing while a vibe is on.
 
     Returns:
         The work tag of each field edited this frame; empty when nothing changed.
@@ -135,7 +136,7 @@ def draw_inspector(obj: t.Any, imgui_id: str) -> list[str]:
     imgui.push_id(imgui_id)
     for row in get_inspector_rows(type(obj)):
         draw = _DRAW_BY_CONTROL.get(row.control, _draw_value)
-        works += draw(obj, row)
+        works += draw(obj, row, vibe_on)
     imgui.pop_id()
     return works
 
@@ -145,11 +146,11 @@ def draw_inspector(obj: t.Any, imgui_id: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _draw_value(obj: t.Any, row: InspectorRow) -> list[str]:
+def _draw_value(obj: t.Any, row: InspectorRow, vibe_on: bool) -> list[str]:
     """One widget row."""
     imgui.push_id(row.name)
     value = to_widget_value(getattr(obj, row.name))
-    changed, new = draw_widget(row.control, row.meta.label, value, row.meta)
+    changed, new = draw_widget(row.control, row.meta.label, value, row.meta, vibe_on)
     imgui.pop_id()
     if not changed:
         return []
@@ -157,42 +158,42 @@ def _draw_value(obj: t.Any, row: InspectorRow) -> list[str]:
     return [row.meta.work]
 
 
-def _draw_hidden(obj: t.Any, row: InspectorRow) -> list[str]:
+def _draw_hidden(obj: t.Any, row: InspectorRow, vibe_on: bool) -> list[str]:
     """Nothing: the field is edited somewhere else."""
     return []
 
 
-def _draw_no_meta(obj: t.Any, row: InspectorRow) -> list[str]:
+def _draw_no_meta(obj: t.Any, row: InspectorRow, vibe_on: bool) -> list[str]:
     """The value, read-only, flagged as missing its metadata."""
     imgui.text_disabled(f"{row.name} = {getattr(obj, row.name)!r} (no ui metadata)")
     return []
 
 
-def _draw_group(obj: t.Any, row: InspectorRow) -> list[str]:
+def _draw_group(obj: t.Any, row: InspectorRow, vibe_on: bool) -> list[str]:
     """A nested dataclass as a collapsible group."""
     is_open = imgui.tree_node(f"{row.meta.label}###{row.name}")
     imgui.set_item_tooltip(row.meta.tooltip)
     if not is_open:
         return []
-    works = draw_inspector(getattr(obj, row.name), row.name)
+    works = draw_inspector(getattr(obj, row.name), row.name, vibe_on)
     imgui.tree_pop()
     return works
 
 
-def _draw_dict_groups(obj: t.Any, row: InspectorRow) -> list[str]:
+def _draw_dict_groups(obj: t.Any, row: InspectorRow, vibe_on: bool) -> list[str]:
     """A dict of dataclasses as one collapsible group per key."""
     works: list[str] = []
     imgui.separator_text(row.meta.label)
     imgui.push_id(row.name)
     for key, value in getattr(obj, row.name).items():
         if imgui.tree_node(key):
-            works += draw_inspector(value, key)
+            works += draw_inspector(value, key, vibe_on)
             imgui.tree_pop()
     imgui.pop_id()
     return works
 
 
-_DRAW_BY_CONTROL: dict[str, t.Callable[[t.Any, InspectorRow], list[str]]] = {
+_DRAW_BY_CONTROL: dict[str, t.Callable[[t.Any, InspectorRow, bool], list[str]]] = {
     HIDDEN: _draw_hidden,
     NO_META: _draw_no_meta,
     GROUP: _draw_group,

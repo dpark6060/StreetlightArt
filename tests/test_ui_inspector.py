@@ -82,7 +82,7 @@ def _build_widget_editing(
     """
 
     def draw(
-        control: str, label: str, value: t.Any, meta: UiMeta
+        control: str, label: str, value: t.Any, meta: UiMeta, vibe_on: bool = False
     ) -> tuple[bool, t.Any]:
         """Report an edit for the target row, no change for every other row."""
         if meta is target:
@@ -239,7 +239,7 @@ def test_draw_inspector_field_without_metadata_is_read_only(mock_widget, imgui_f
 
     # Assert
     mock_widget.assert_called_once_with(
-        "slider", "Scale", 1.0, _get_meta(_PartlyAnnotated, "scale")
+        "slider", "Scale", 1.0, _get_meta(_PartlyAnnotated, "scale"), False
     )
     assert works == []
     assert obj.count == 3

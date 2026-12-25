@@ -1,7 +1,7 @@
 """Window table -> the two storage buffers the wall shader reads.
 
 Layout must match ``WindowBuilding`` and ``window_floors`` in
-shaders/city_buildings.wgsl.
+shaders/city_windows.wgsl.
 """
 
 import numpy as np

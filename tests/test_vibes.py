@@ -1,145 +1,84 @@
 # Radical
-"""Tests for the vibes' sun, settings and songs."""
+"""Tests for the vibe definitions and their settings in config files."""
 
-import math
-from unittest import mock
-
-import numpy as np
-import pygame
 import pytest
 
-from streets_at_night.camera.camera import Camera
-from streets_at_night.config.vibe_schema import NeonConfig, build_cyberpunk
-from streets_at_night.gpu.vibes import NEON_BYTES, SongPlayer, pack_neon
+from streets_at_night.config.loader import load_config
+from streets_at_night.config.vibes import CYBERPUNK, VAPORWAVE, VIBES, build_vibe_configs
+from streets_at_night.devmode.config_writer import write_config
 
 
 @pytest.fixture
-def song(tmp_path):
-    """A file standing in for the song."""
-    path = tmp_path / "song.mp3"
-    path.write_bytes(b"x")
+def place_file(tmp_path):
+    """A place file over a look that sets two of Cyberpunk's settings."""
+    (tmp_path / "look.toml").write_text(
+        "[vibes.cyberpunk]\nis_night = false\n[vibes.cyberpunk.night.moon]\nphase = 0.1\n")
+    path = tmp_path / "place.toml"
+    path.write_text('look = "look.toml"\n')
     return path
 
 
-@pytest.fixture
-def mock_mixer():
-    """Pygame's mixer, not started yet and without sound."""
-    with mock.patch.object(pygame, "mixer", autospec=True) as mock_module:
-        mock_module.get_init.return_value = None
-        yield mock_module
-
-
-def _pack(target, config):
-    """The packed settings for a camera 1 km up at the origin, as (N, 4) floats."""
-    camera = Camera(
-        position=np.array([0.0, 0.0, 1000.0]), target=np.array(target), fov_deg=60.0,
-        aspect_ratio=1.5, near=1.0, far=5000.0,
-    )
-    data = pack_neon(camera, config)
-    assert len(data) == NEON_BYTES
-    return np.frombuffer(data, dtype="<f4").reshape(-1, 4)
-
-
-@pytest.mark.parametrize(
-    "target, compass",
-    [((3000.0, 0.0, 0.0), (1.0, 0.0)), ((-300.0, -400.0, 900.0), (-0.6, -0.8)),
-     ((0.0, 0.0, 0.0), (0.0, 1.0))],
-    ids=["east", "southwest", "straight_down_is_north"],
-)
-def test_pack_neon_sun_stands_on_the_horizon_where_the_camera_faces(target, compass):
+def test_vibes_names_are_unique():
+    """A shared name would share settings and a panel."""
     # Act
-    east, north, up, radius = _pack(target, NeonConfig())[0]
-
-    # Assert: a unit direction whose disc crosses the horizon
-    assert math.hypot(east, north, up) == pytest.approx(1.0)
-    np.testing.assert_allclose(np.array([east, north]) / math.hypot(east, north), compass, atol=1e-6)
-    assert radius == pytest.approx(math.radians(NeonConfig().sun.radius_deg))
-    assert 0.0 < math.asin(up) < radius
-
-
-def test_pack_neon_sun_sliders_move_it_right_and_up():
-    # Arrange: the camera faces north
-    config = NeonConfig()
-    config.sun.side_deg, config.sun.height_deg = 90.0, 30.0
-
-    # Act
-    sun = _pack((0.0, 3000.0, 0.0), config)[0]
-
-    # Assert: 90 degrees to the right of north is east
-    np.testing.assert_allclose(sun[:3], [math.cos(math.radians(30.0)), 0.0, 0.5], atol=1e-6)
-
-
-def test_pack_neon_colors_come_after_the_settings():
-    # Arrange
-    config = NeonConfig()
-    config.lights.shadow, config.windows.fourth = "#FF0000", "#0000FF"
-
-    # Act
-    packed = _pack((0.0, 3000.0, 0.0), config)
-
-    # Assert: first and last color of the shader's table
-    np.testing.assert_allclose(packed[5], [1.0, 0.0, 0.0, 0.0])
-    np.testing.assert_allclose(packed[-1], [0.0, 0.0, 1.0, 0.0])
-
-
-def test_pack_neon_cyberpunk_hides_the_sun_and_colors_windows():
-    # Act
-    vaporwave = _pack((0.0, 3000.0, 0.0), NeonConfig())[4]
-    cyberpunk = _pack((0.0, 3000.0, 0.0), build_cyberpunk())[4]
-
-    # Assert: sun opacity, share of neon windows
-    assert tuple(vaporwave[:2]) == (1.0, 0.0)
-    assert cyberpunk[0] == 0.0 and cyberpunk[1] > 0.0
-
-
-def test_start_another_song_stops_the_first(song, mock_mixer):
-    # Arrange
-    player = SongPlayer()
-    player.start(song)
-
-    # Act: switching to a vibe whose song is missing must not leave this one playing
-    player.start(song.with_name("missing.ogg"))
+    names = [vibe.name for vibe in VIBES]
 
     # Assert
-    mock_mixer.music.fadeout.assert_called_once()
+    assert len(set(names)) == len(names)
 
 
-def test_start_loops_the_song_and_stop_fades_it(song, mock_mixer):
+def test_build_config_edits_leave_the_definition_alone():
+    """Two open configs, and a Revert, must not see each other's edits."""
     # Arrange
-    player = SongPlayer()
+    config = VAPORWAVE.build_config()
 
     # Act
-    problem = player.start(song)
-    player.stop()
-    player.stop()
+    config.night.moon.phase = 0.9
+    config.day.sky.top = "#000000"
 
     # Assert
-    assert problem == ""
-    mock_mixer.music.load.assert_called_once_with(song)
-    mock_mixer.music.play.assert_called_once_with(loops=-1)
-    mock_mixer.music.fadeout.assert_called_once()
+    assert VAPORWAVE.build_config() == VAPORWAVE.starting_config
+    assert VAPORWAVE.build_config() != config
 
 
-def test_start_without_the_file_is_silent(tmp_path, mock_mixer):
+def test_load_config_without_vibes_has_every_starting_setting(tmp_path):
+    """Files saved before vibes had settings still load."""
     # Arrange
-    player = SongPlayer()
+    path = tmp_path / "place.toml"
+    path.write_text("seed = 1\n")
 
     # Act
-    problem = player.start(tmp_path / "missing.mp3")
-    player.stop()
+    config = load_config(path)
 
     # Assert
-    assert "missing.mp3" in problem
-    mock_mixer.init.assert_not_called()
-    mock_mixer.music.fadeout.assert_not_called()
+    assert config.vibes == build_vibe_configs()
 
 
-def test_start_without_a_sound_device_is_silent(song, mock_mixer):
+def test_load_config_partial_vibe_keeps_its_own_other_settings(place_file):
+    """The rest comes from that vibe, not from another or from class defaults."""
     # Arrange
-    mock_mixer.init.side_effect = pygame.error("no device")
+    expected = CYBERPUNK.build_config()
+    expected.is_night = False
+    expected.night.moon.phase = 0.1
 
     # Act
-    problem = SongPlayer().start(song)
+    config = load_config(place_file)
 
     # Assert
-    assert "no device" in problem
+    assert config.vibes == {"vaporwave": VAPORWAVE.build_config(), "cyberpunk": expected}
+
+
+def test_write_config_saves_vibes_to_the_look(place_file):
+    """Every city that shares the look gets the tuned vibe."""
+    # Arrange
+    config = load_config(place_file)
+    config.vibes["vaporwave"].is_night = True
+    config.vibes["vaporwave"].night.moon.tint = "#ABCDEF"
+
+    # Act
+    write_config(config, place_file)
+
+    # Assert
+    assert load_config(place_file).vibes == config.vibes
+    assert "vibes" not in place_file.read_text()
+    assert "#ABCDEF" in (place_file.parent / "look.toml").read_text()

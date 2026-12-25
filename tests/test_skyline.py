@@ -13,7 +13,7 @@ from shapely.geometry import box
 from streets_at_night.camera.coordinates import create_transformer
 from streets_at_night.data.scene_layers import Leaf, LeafMeshes, SceneLayer, SceneLayerReader
 from streets_at_night.gpu import skyline_loader
-from streets_at_night.gpu.skyline_loader import SkylineLoader, load_skyline
+from streets_at_night.gpu.skyline_loader import LoadProgress, SkylineLoader, load_skyline
 from streets_at_night.models.building import Building
 from streets_at_night.placement import skyline
 from streets_at_night.placement.roof_tiers import extrude
@@ -152,6 +152,25 @@ def test_load_models_again_reads_nothing_twice(set_models, transformer, tmp_path
     assert not changed
     mock_reader.read.assert_called_once()
     assert len(line.get_buildings()) == 1
+
+
+def test_loads_report_how_far_they_are(set_models, transformer, tmp_path, mock_lidar):
+    # Arrange: two pieces of model, and bare boxes on six lidar tiles, which load four at a time
+    mock_reader = set_models([(0, 0, 20, 20, 40.0)])
+    mock_reader.find_leaves.return_value = [
+        Leaf(f"https://x/{i}", (0.0, 0.0, 0.0)) for i in range(2)]
+    line = Skyline([_box(x, 12.0) for x in (0, *range(1000, 7000, 1000))], transformer, tmp_path)
+    models, lidar = mock.Mock(), mock.Mock()
+    tiles = [((i, 0), np.array([i])) for i in range(6)]
+
+    # Act
+    line.load_models((0.0, 0.0), 9000.0, models)
+    with mock.patch.object(skyline, "iter_tiles", autospec=True, return_value=tiles):
+        list(line.load_lidar((0.0, 0.0), 9000.0, lidar))
+
+    # Assert
+    assert models.call_args_list == [mock.call(0, 2), mock.call(1, 2)]
+    assert lidar.call_args_list == [mock.call(0, 6), mock.call(4, 6)]
 
 
 def test_load_lidar_shapes_only_what_models_lack(set_models, transformer, tmp_path, mock_lidar):
@@ -329,7 +348,7 @@ def mock_skyline(mock_parts):
     with mock.patch.object(skyline_loader, "Skyline", autospec=True) as mock_class:
         instance = mock_class.return_value
         instance.load_models.return_value = True
-        instance.load_lidar.side_effect = lambda center, radius: iter([True])
+        instance.load_lidar.side_effect = lambda *args: iter([True])
         instance.get_buildings.side_effect = lambda lidar, min_height_m: [
             "lidar" if lidar else "models"]
         instance.take_snapshot.side_effect = lambda: mock.Mock(
@@ -379,7 +398,7 @@ def test_follow_loads_once_then_again_only_when_the_view_moves_far(
     default_scene_config.skyline.min_height_m = 45.0
     assert loader.get_buildings(default_scene_config) == ["models"]
     mock_skyline.get_buildings.assert_called_with(False, 45.0)
-    assert loader.status == ""
+    assert (loader.progress, loader.error) == (None, "")
 
 
 def test_follow_failed_download_is_shown_and_keeps_the_boxes(
@@ -393,8 +412,44 @@ def test_follow_failed_download_is_shown_and_keeps_the_boxes(
     loader._thread.join()
 
     # Assert
-    assert "no network" in loader.status
+    assert "no network" in loader.error
+    assert loader.progress is None
     assert loader.get_buildings(default_scene_config) == ["box"]
+
+
+def test_progress_follows_each_step_of_a_load(
+    loader, default_scene_config, mock_skyline, mock_parts
+):
+    # Arrange: note the progress shown at every step
+    seen = []
+
+    def load_models(center, radius, on_progress):
+        seen.append(loader.progress)
+        on_progress(3, 7)
+        seen.append(loader.progress)
+        return False
+
+    def load_lidar(center, radius, on_progress):
+        on_progress(4, 80)
+        seen.append(loader.progress)
+        default_scene_config.skyline.enabled = False
+        seen.append(loader.progress)
+        yield False
+
+    mock_skyline.load_models.side_effect = load_models
+    mock_parts.side_effect = lambda *args: seen.append(loader.progress)
+    mock_skyline.load_lidar.side_effect = load_lidar
+
+    # Act
+    loader.follow(np.zeros(3))
+    loader._thread.join()
+
+    # Assert: nothing is shown once the skyline is switched off
+    assert seen == [
+        LoadProgress("Loading 3D buildings"), LoadProgress("Loading 3D buildings", 3, 7),
+        LoadProgress("Loading landmarks"), LoadProgress("Measuring buildings from lidar", 4, 80),
+        None,
+    ]
 
 
 def test_measure_stops_when_the_view_has_moved_on(loader, mock_skyline):
@@ -402,7 +457,7 @@ def test_measure_stops_when_the_view_has_moved_on(loader, mock_skyline):
     loader._skyline = mock_skyline
     loader._is_outdated = True
     batches = iter([True, True, True])
-    mock_skyline.load_lidar.side_effect = lambda center, radius: batches
+    mock_skyline.load_lidar.side_effect = lambda *args: batches
 
     # Act
     loader._measure(np.zeros(2), 1000.0)

@@ -51,6 +51,13 @@ WALL_NORMAL_Z: float = 0.02
 # height further in, so their walls never share a plane.
 _INSET_SHARE: float = 0.002
 
+# Told (pieces done, pieces in all) as a load goes on.
+ProgressCallback = t.Callable[[int, int], None]
+
+
+def _ignore_progress(done: int, total: int) -> None:
+    """For callers that don't show progress."""
+
 
 class Skyline:
     """The real buildings loaded so far, merged into a scene's own list."""
@@ -85,12 +92,16 @@ class Skyline:
         self._has_parts = False
         self._measured: dict[int, Building | None] = {}  # box -> lidar shape; None = keep the box
 
-    def load_models(self, center: t.Sequence[float], radius_m: float) -> bool:
+    def load_models(
+        self, center: t.Sequence[float], radius_m: float,
+        on_progress: ProgressCallback = _ignore_progress,
+    ) -> bool:
         """Load the 3D models around a point.
 
         Args:
             center: (x, y) ENU meters.
             radius_m: How far from it to load.
+            on_progress: Told how many pieces of the city model are loaded.
 
         Returns:
             True when there were new ones.
@@ -108,7 +119,8 @@ class Skyline:
             if not found:
                 continue  # inside the place's box, but nothing was modeled here
             new = [(reader, leaf) for reader, leaf in found if leaf.url not in self._leaves]
-            for reader, leaf in new:
+            for count, (reader, leaf) in enumerate(new):
+                on_progress(count, len(new))
                 self._add_models(reader.read(leaf), leaf.url)
                 self._leaves.add(leaf.url)
             return bool(new)
@@ -144,7 +156,10 @@ class Skyline:
             self._mapped[i] = dataclasses.replace(self._base[i], height=top, mesh=mesh)
         return bool(self._mapped)
 
-    def load_lidar(self, center: t.Sequence[float], radius_m: float) -> t.Iterator[bool]:
+    def load_lidar(
+        self, center: t.Sequence[float], radius_m: float,
+        on_progress: ProgressCallback = _ignore_progress,
+    ) -> t.Iterator[bool]:
         """Shape the bigger buildings no model covers around a point, nearest first.
 
         Nothing happens until the result is iterated, and stopping early is fine.
@@ -152,6 +167,7 @@ class Skyline:
         Args:
             center: (x, y) ENU meters.
             radius_m: How far from it to go.
+            on_progress: Told how many lidar tiles are done.
 
         Yields:
             After every few tiles: True when they changed any building.
@@ -175,6 +191,7 @@ class Skyline:
             iter_tiles(get_tiles(lats, lons)), key=lambda entry: away[entry[1]].min())
         with ThreadPoolExecutor(_LIDAR_TILES_AT_ONCE) as pool:
             for start in range(0, len(tiles), _LIDAR_TILES_AT_ONCE):
+                on_progress(start, len(tiles))
                 batch = tiles[start:start + _LIDAR_TILES_AT_ONCE]
                 rasters = pool.map(lambda entry: load_lidar_tile(entry[0], self._cache_dir), batch)
                 changed = False

@@ -6,10 +6,23 @@ tags: [gpu, studio, tune, decisions]
 timestamp: 2026-10-21T00:00:00Z
 ---
 
+## A vibe is data in one list (2026-12-24, uncommitted)
+
+The user plans many vibes and asked for a clearly defined class. `Vibe`
+(`config/vibes.py`) is a frozen dataclass: name, description, song, starting
+settings. The menu, panels, song, defaults and export loop over `VIBES`.
+Rejected: a base class with a subclass per vibe, because vibes differ only in
+values; and a `SceneConfig` field per vibe, because each new one then touches the
+schema. A vibe that needs its own shader would get a field naming it.
+
+Day and night are two configs (`DayConfig`, `NightConfig`), so tuning one sky
+can't change the other. The light filter, windows and picture settings are
+shared by both. `is_night` is saved with the look; the On switch still isn't.
+
 ## A vibe's settings are saved, its switch is not (2026-12-23, uncommitted)
 
 The user asked for a Vibe menu that opens Cyberpunk as a panel with settings.
-The settings are config (`[cyberpunk]`, in the look), so the inspector, Undo,
+The settings are config (`[vibes.<name>]`, in the look), so the inspector, Undo,
 Revert and Save work on them as on any other panel. The On switch stays session
 only, like Shimmer and Moving cars, so a saved look never opens in neon.
 
@@ -25,18 +38,23 @@ put the camera inside a hill.
   ground, San Bernardino's 20 m. If the center is sky, or the ground there is
   outside the zoom limits, the target stays the pivot.
 - **Pans add the change in ground height** under the pivot.
-- **The eye stays one near-plane distance above the ground.** Any lower and the
-  near plane cuts away the ground below the eye, which looks like being inside
-  it. It is raised only while over the hill; the orbit's own angles are kept.
+- **The eye stays 6 ft above the ground** (since 2026-12-24; before, one
+  near-plane distance, 50 to 100 m, because the near plane cuts away the ground
+  below a lower eye). Now `to_camera` moves the near plane in to half the height
+  above the ground. The eye is raised only while over the hill; the orbit's own angles are kept.
   A config camera above ground but lower than that opens where it is; its
-  clearance then grows with the height it reaches, up to the near plane
-  distance, and never shrinks, so the first drag doesn't jump. (First version
+  clearance then grows with the height it reaches, up to those 6 ft, and never shrinks, so the first drag doesn't jump. (First version
   kept the low clearance all session, found in review.)
 - **An underground config camera is lifted** by the same rule, still aimed at
-  its target. San Bernardino's is 4.7 m under, so with near = 100 m Studio opens
-  105 m higher than `render --gpu` draws, turned 0.4 degrees. Open to the user:
-  a smaller lift would stay closer to the config view but show cut-away ground.
-- **Flat ground sets no limits**, so flat scenes and `tune` are unchanged.
+  its target. San Bernardino's is 4.7 m under, so Studio opens 6.5 m higher than
+  `render --gpu` draws.
+- **Tilt is free in Studio** (`can_look_up`), over flat ground too. The old 2
+  degree limit kept a camera 10 km from what it looks at 350 m up. An orbit can't
+  look above the horizon, because the camera would swing under the ground, so
+  past level a drag turns the camera where it stands and the pivot becomes a
+  point in the air. The Tilt slider always turns in place; it used to swing the
+  camera, which changed its altitude. `tune` keeps the 2 degrees and no height
+  limit.
 - **After a geometry rebuild** (terrain toggled or exaggerated) the same rule
   runs again from the current view. Turning terrain off also keeps the displayed
   view, including any height a hill was adding.

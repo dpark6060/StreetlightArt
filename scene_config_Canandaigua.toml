@@ -1,0 +1,31 @@
+seed = 42
+region_name = "canandaigua"
+look = "looks/night_v2.toml"
+
+# From north of the city, south over it and down the length of Canandaigua Lake.
+[camera]
+lat = 42.915
+lon = -77.27
+altitude_ft = 4000.0
+target_lat = 42.84
+target_lon = -77.3
+target_altitude_ft = 690.0
+fov = 50.0
+near = 30.0
+far = 45000.0
+
+# About 37 x 23 km, nearly all of it south of the camera: the city, the whole lake
+# and the hills on both sides, down to Naples.
+[bounds]
+north = 42.93
+south = 42.6
+east = -77.17
+west = -77.45
+
+[terrain]
+enabled = true
+vertical_exaggeration = 1.0
+
+# The lake is the point of this view.
+[water]
+enabled = true

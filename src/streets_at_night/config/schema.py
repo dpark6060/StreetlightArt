@@ -4,8 +4,12 @@ import typing as t
 from dataclasses import dataclass, field
 
 from ..models.building import ZONE_CLASSES
+from .relief_schema import ReliefConfig
 from .ui_meta import GEOMETRY, HIDDEN, WINDOWS, ui
-from .vibe_schema import NeonConfig, build_cyberpunk
+from .vibe_schema import VibeConfig
+from .vibes import build_vibe_configs
+from .water_schema import WaterConfig
+from .weather_schema import WeatherConfig
 
 
 @dataclass
@@ -597,6 +601,14 @@ class WindowConfig:
         "window is shorter than the low end, none once it is taller than the high end. "
         "Keeps close-up windows sharp.", 0, 40, unit="px", fmt="%.1f",
     ))
+    wall_glow: float = field(metadata=ui(
+        "Light on walls", "How much light lit windows cast on the wall around them. 0 "
+        "leaves walls dark; 1 is about all the light the windows give.", 0, 5,
+    ))
+    wall_glow_reach_m: float = field(metadata=ui(
+        "Light on walls: reach", "How far that light spreads. More lights walls more evenly, "
+        "with the same light in all; less makes spots around single windows.", 1, 60, unit="m", fmt="%.1f",
+    ))
     extinction_strength: float = field(metadata=ui(
         "Fade with distance", "How much distant windows dim through the air (0 = no "
         "fade, 1 = like lamps).", 0, 2,
@@ -669,8 +681,11 @@ class SceneConfig:
     grade: GradeConfig = field(default_factory=GradeConfig)
     terrain: TerrainConfig = field(default_factory=TerrainConfig)
     skyline: SkylineConfig = field(default_factory=SkylineConfig)
-    vaporwave: NeonConfig = field(default_factory=NeonConfig)
-    cyberpunk: NeonConfig = field(default_factory=build_cyberpunk)
+    relief: ReliefConfig = field(default_factory=ReliefConfig)
+    weather: WeatherConfig = field(default_factory=WeatherConfig)
+    water: WaterConfig = field(default_factory=WaterConfig)
+    # By Vibe.name (see config.vibes).
+    vibes: t.Dict[str, VibeConfig] = field(default_factory=build_vibe_configs)
     stars: t.Optional[StarsConfig] = None
     devmode: t.Optional["DevmodeConfig"] = None
     heat_haze: t.Optional["HeatHazeConfig"] = None
